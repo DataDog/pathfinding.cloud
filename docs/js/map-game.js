@@ -9207,37 +9207,132 @@ function renderGamePanelLiveInfo(panelEl, state) {
 // ---- Live values in the lab guide ----
 //
 // While a lab is running, the side panel shows the lab's real values in place
-// of the placeholders the guide is written with, so commands work as pasted.
-// Only {account_id} for now: it is the placeholder nearly every AWS lab uses,
-// and every lab outputs starting_user_arn, which carries it.
+// of the placeholders the guide is written with ({account_id}, {region},
+// {suffix}, ...), so commands work as pasted. The values come from the lab's
+// Terraform outputs (the Lab Values rows); see computeLiveLabSubstitutions.
 
 const LIVE_ARN_ACCOUNT_RE = /^arn:aws[a-z-]*:[^:]*:[^:]*:(\d{12}):/;
+const LIVE_PLACEHOLDER_RE = /\{([a-z][a-z0-9_]*)\}/g;
 
-// The running lab's AWS account ID, or null when there is none to use.
-function liveLabAccountId(state) {
+// Works out placeholder -> live value from the lab's outputs, in three passes,
+// each only filling placeholders the earlier ones left open:
+//   1. {account_id} from the account in starting_user_arn (every lab has it).
+//   2. By output name: an output named like the placeholder, or ending in
+//      _<placeholder> when only one does ({pool_id} <- identity_pool_id).
+//   3. By shape: the lab's own placeholder ARNs (attack map nodes) matched
+//      against the output values, so arn:aws:s3:::pl-...-{account_id}-{suffix}
+//      against target_bucket_arn yields {suffix}, and
+//      arn:aws:ssm:{region}:{account_id}:... yields {region}. If {region} is
+//      still open after that, any regional ARN in the outputs supplies it.
+// placeholderNames limits passes 2 and 3 to placeholders the lab actually
+// uses. Secret and sensitive outputs are never used.
+function computeLiveLabSubstitutions(outputs, placeholderNames, arnTemplates) {
+    const substitutions = {};
+    const usableRows = outputs.filter(row => row && typeof row.value === 'string' && row.value && !row.secret && !row.sensitive);
+
+    const startingArnRow = usableRows.find(row => row.key === 'starting_user_arn')
+        || usableRows.find(row => LIVE_ARN_ACCOUNT_RE.test(row.value));
+    const accountId = startingArnRow?.value.match(LIVE_ARN_ACCOUNT_RE)?.[1];
+    if (accountId) substitutions['{account_id}'] = accountId;
+
+    for (const name of placeholderNames) {
+        const placeholder = `{${name}}`;
+        if (substitutions[placeholder]) continue;
+        const exactRow = usableRows.find(row => row.key === name);
+        const suffixRows = usableRows.filter(row => row.key.endsWith(`_${name}`));
+        const row = exactRow || (suffixRows.length === 1 ? suffixRows[0] : null);
+        if (row) substitutions[placeholder] = row.value;
+    }
+
+    const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    for (const template of arnTemplates) {
+        // Known placeholders become their literal values; open ones become a
+        // capture group that stops at ARN separators. groupNames[i] is the
+        // placeholder captured by group i + 1.
+        const groupNames = [];
+        let pattern = '';
+        let lastIndex = 0;
+        for (const match of template.matchAll(LIVE_PLACEHOLDER_RE)) {
+            pattern += escapeRe(template.slice(lastIndex, match.index));
+            const known = substitutions[match[0]];
+            if (known !== undefined) {
+                pattern += escapeRe(known);
+            } else if (placeholderNames.has(match[1])) {
+                pattern += '([^:/\\s]+?)';
+                groupNames.push(match[1]);
+            } else {
+                pattern = null;
+                break;
+            }
+            lastIndex = match.index + match[0].length;
+        }
+        if (pattern === null || groupNames.length === 0) continue;
+        const templateRe = new RegExp(`^${pattern}${escapeRe(template.slice(lastIndex))}$`);
+        for (const row of usableRows) {
+            const match = row.value.match(templateRe);
+            if (!match) continue;
+            // A placeholder used twice in one template must capture the same value.
+            const captured = {};
+            const consistent = groupNames.every((name, groupIndex) => {
+                const value = match[groupIndex + 1];
+                if (captured[name] !== undefined && captured[name] !== value) return false;
+                captured[name] = value;
+                return true;
+            });
+            if (!consistent) continue;
+            for (const [name, value] of Object.entries(captured)) substitutions[`{${name}}`] = value;
+            break;
+        }
+    }
+
+    // {region} for labs whose placeholder ARNs don't carry it: the region of
+    // any regional ARN in the outputs (labs deploy to a single region).
+    if (placeholderNames.has('region') && !substitutions['{region}']) {
+        const regionalArnRe = /^arn:aws[a-z-]*:[^:]+:([a-z]{2}(?:-[a-z]+)+-\d):/;
+        const region = usableRows.map(row => row.value.match(regionalArnRe)?.[1]).find(Boolean);
+        if (region) substitutions['{region}'] = region;
+    }
+    return substitutions;
+}
+
+// Placeholder -> live value for the running lab, or null when there is no
+// running lab or nothing to fill in.
+function liveLabSubstitutionsFor(state) {
     const live = state._liveLab;
     if (live?.phase !== 'ready' || !Array.isArray(live.outputs)) return null;
     // Multi-account labs use per-account placeholders ({prod_account_id}, ...)
-    // that don't map to a single starting ARN, so leave them alone.
+    // that one starting ARN can't resolve; none are playable online today.
     if ((state.lab?.cloud || 'aws') !== 'aws' || (state.lab?.environments?.length || 0) > 1) return null;
-    const startingArnRow = live.outputs.find(row => row.key === 'starting_user_arn')
-        || live.outputs.find(row => LIVE_ARN_ACCOUNT_RE.test(row.value || ''));
-    return startingArnRow?.value?.match(LIVE_ARN_ACCOUNT_RE)?.[1] || null;
+
+    // The placeholders and placeholder ARNs this lab uses don't change, so
+    // collect them once per game instance.
+    if (!state._livePlaceholderInfo) {
+        const labText = JSON.stringify(state.lab || {});
+        const arnTemplates = [...(state.nodes || []), ...(state.companions || [])]
+            .map(item => item?.arn)
+            .filter(arn => typeof arn === 'string' && arn.includes('{'));
+        state._livePlaceholderInfo = {
+            placeholderNames: new Set([...labText.matchAll(LIVE_PLACEHOLDER_RE)].map(match => match[1])),
+            arnTemplates,
+        };
+    }
+    const { placeholderNames, arnTemplates } = state._livePlaceholderInfo;
+    const substitutions = computeLiveLabSubstitutions(live.outputs, placeholderNames, arnTemplates);
+    return Object.keys(substitutions).length > 0 ? substitutions : null;
 }
 
-// Placeholder -> live value for the current lab, or null when there are none.
+// Placeholder -> live value currently applied to the panel, or null.
 function liveLabSubstitutions(state) {
-    const accountId = state._liveAccountId;
-    return accountId ? { '{account_id}': accountId } : null;
+    return state._liveSubstitutions || null;
 }
 
-// Called whenever the live lab re-renders. When the account ID appears or goes
-// away (lab ready / ended), re-render the side panel so it switches between
-// live values and placeholders.
+// Called whenever the live lab re-renders. When the live values appear,
+// change or go away (lab ready / ended), re-render the side panel so it
+// switches between live values and placeholders.
 function syncLiveLabValues(state) {
-    const accountId = liveLabAccountId(state);
-    if (accountId === (state._liveAccountId || null)) return;
-    state._liveAccountId = accountId;
+    const substitutions = liveLabSubstitutionsFor(state);
+    if (JSON.stringify(substitutions) === JSON.stringify(state._liveSubstitutions || null)) return;
+    state._liveSubstitutions = substitutions;
     ensureLiveValuesObserver(state);
     updateGamePanel(state);
 }
