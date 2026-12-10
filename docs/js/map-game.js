@@ -8488,6 +8488,13 @@ const SPINNER_FRAMES = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
 const SPINNER_MS = 100;
 // Reveal the shell regardless after this many ms, even if no visible output arrived.
 const SHELL_REVEAL_FALLBACK_MS = 10000;
+// Tools pre-installed in every live lab's browser terminal, shown in the idle
+// banner and by the Tools button / `tools` command.
+const LIVE_LAB_TOOLS = [
+    { name: 'aws-cli', description: 'AWS command line interface (aws)' },
+    { name: 'cloudfox', description: 'Find exploitable attack paths in cloud infrastructure' },
+    { name: 'pathrunner', description: 'Automate pathfinding.cloud privilege escalation paths' },
+];
 
 // Open or close the live lab panel (used when online play is enabled for the lab).
 async function togglePlayOnlineTerminal(state) {
@@ -8555,9 +8562,12 @@ function buildLiveLabPanel(state) {
                 <span class="mg-live-lab-name">Live Lab — ${labName}</span>
                 <span class="mg-live-lab-status"></span>
             </div>
+            <div class="mg-live-header-info">
+                <button class="mg-terminal-btn mg-live-info-btn mg-lab-values-btn" hidden>Values</button>
+                <button class="mg-terminal-btn mg-live-info-btn mg-lab-tools-btn" hidden>Tools</button>
+            </div>
             <div class="mg-live-header-center">
                 <span class="mg-lab-countdown" hidden></span>
-                <button class="mg-terminal-btn mg-lab-values-btn" hidden>Values</button>
                 <div class="mg-live-flag-area" hidden data-dd-privacy="hidden"></div>
                 <div class="mg-live-action-area"></div>
             </div>
@@ -8571,6 +8581,7 @@ function buildLiveLabPanel(state) {
     panel.querySelector('.mg-terminal-close').addEventListener('click', () => closePlayOnlineTerminal(state));
     panel.querySelector('.mg-terminal-expand-btn').addEventListener('click', () => toggleExpandTerminal(state));
     panel.querySelector('.mg-lab-values-btn').addEventListener('click', () => showValuesInTerminal(state));
+    panel.querySelector('.mg-lab-tools-btn').addEventListener('click', () => showToolsInTerminal(state));
 
     state._liveLab = { phase: 'unknown' };
     state._liveLabPanelBuilt = true;
@@ -8605,8 +8616,8 @@ async function refreshLiveLab(state) {
     if (live.phase === 'none') disconnectLiveTerminal(state);
 }
 
-// Updates the compact single-row header: status dot, status text, countdown,
-// Values button, flag form or Mark Complete, and Start/End action.
+// Updates the compact single-row header: status dot, status text, Values and
+// Tools buttons, countdown, flag form or Mark Complete, and Start/End action.
 function renderLiveLab(state) {
     const live = state._liveLab;
     const panel = state._terminalPanelEl;
@@ -8618,6 +8629,7 @@ function renderLiveLab(state) {
     const statusText = panel.querySelector('.mg-live-lab-status');
     const countdownEl = panel.querySelector('.mg-lab-countdown');
     const valuesBtn = panel.querySelector('.mg-lab-values-btn');
+    const toolsBtn = panel.querySelector('.mg-lab-tools-btn');
     const flagArea = panel.querySelector('.mg-live-flag-area');
     const actionArea = panel.querySelector('.mg-live-action-area');
 
@@ -8632,6 +8644,7 @@ function renderLiveLab(state) {
         statusText.textContent = '';
         countdownEl.hidden = true;
         valuesBtn.hidden = true;
+        toolsBtn.hidden = true;
         flagArea.hidden = true;
         const signInBtn = !window.pfAccount.current() || window.pfAccount.current().kind !== 'user'
             ? (window.pfAccount.signInAvailable()
@@ -8647,6 +8660,7 @@ function renderLiveLab(state) {
         statusText.textContent = minutes ? `Provisioning — about ${minutes} min` : 'Provisioning…';
         countdownEl.hidden = true;
         valuesBtn.hidden = true;
+        toolsBtn.hidden = true;
         flagArea.hidden = true;
         actionArea.replaceChildren(
             createElement('button', { className: 'mg-terminal-btn', onClick: () => endLiveLab(state) }, 'End lab'),
@@ -8654,6 +8668,7 @@ function renderLiveLab(state) {
     } else if (live.phase === 'ready') {
         statusText.textContent = 'Connected';
         valuesBtn.hidden = !Array.isArray(live.outputs) || live.outputs.length === 0;
+        toolsBtn.hidden = false;
 
         // Countdown: MM:SS remaining
         if (live.endsAt) {
@@ -8874,7 +8889,9 @@ function renderIdleBanner(state) {
     term.reset();
     term.write(HIDE_CURSOR);
     term.writeln('\x1b[2mThis lab runs in a private, temporary AWS environment.\x1b[0m');
-    term.writeln('\x1b[2mType \x1b[0m\x1b[1mstart\x1b[0m\x1b[2m to launch it. Type \x1b[0m\x1b[1mvalues\x1b[0m\x1b[2m to see details about the lab including account ARNs and resource names.\x1b[0m');
+    term.writeln('\x1b[2mType \x1b[0m\x1b[1mstart\x1b[0m\x1b[2m to launch it.\x1b[0m');
+    term.writeln('\x1b[2mType \x1b[0m\x1b[1mvalues\x1b[0m\x1b[2m to see details about the lab including account ARNs and resource names.\x1b[0m');
+    term.writeln(`\x1b[2mTools pre-installed: \x1b[0m\x1b[1m${LIVE_LAB_TOOLS.map(tool => tool.name).join(', ')}\x1b[0m`);
     term.writeln('');
     term.write('\x1b[2m$ \x1b[0m');
     term.options.disableStdin = false;
@@ -8892,8 +8909,11 @@ function renderIdleBanner(state) {
             } else if (cmd === 'values') {
                 showValuesInTerminal(state);
                 term.write('\x1b[2m$ \x1b[0m');
+            } else if (cmd === 'tools') {
+                showToolsInTerminal(state);
+                term.write('\x1b[2m$ \x1b[0m');
             } else {
-                term.writeln('\x1b[2mCommands: \x1b[0m\x1b[1mstart\x1b[0m\x1b[2m  \x1b[0m\x1b[1mvalues\x1b[0m');
+                term.writeln('\x1b[2mCommands: \x1b[0m\x1b[1mstart\x1b[0m\x1b[2m  \x1b[0m\x1b[1mvalues\x1b[0m\x1b[2m  \x1b[0m\x1b[1mtools\x1b[0m');
                 term.write('\x1b[2m$ \x1b[0m');
             }
         } else if (data === '\x7f' || data === '\b') {
@@ -8925,6 +8945,19 @@ function showValuesInTerminal(state) {
     for (const row of outputs) {
         const label = (row.label || '').padEnd(maxLen);
         term.writeln(`  \x1b[2m${label}\x1b[0m  \x1b[33m${row.value || ''}\x1b[0m`);
+    }
+    term.writeln('');
+}
+
+// Prints the tools pre-installed in the lab's terminal. Like the values
+// listing, it works before and after the lab starts.
+function showToolsInTerminal(state) {
+    const term = state._xtermInstance;
+    if (!term) return;
+    const maxLen = Math.max(...LIVE_LAB_TOOLS.map(tool => tool.name.length));
+    term.writeln('\x1b[2m── Pre-installed Tools ──\x1b[0m');
+    for (const tool of LIVE_LAB_TOOLS) {
+        term.writeln(`  \x1b[1m${tool.name.padEnd(maxLen)}\x1b[0m  \x1b[2m${tool.description}\x1b[0m`);
     }
     term.writeln('');
 }
@@ -9186,7 +9219,7 @@ async function connectLiveTerminal(state) {
     live.terminalClient = client;
     live.detachTerminal = xtermModule.attachXterm(term, client, { fit: state._xtermFitAddon });
 
-    // Intercept the `values` command so it never reaches the PTY.
+    // Intercept the `values` and `tools` commands so they never reach the PTY.
     //
     // attachXterm's onData handler does `client.write(text)` — a live property
     // lookup on the `client` object each time it fires, not a captured reference.
@@ -9207,12 +9240,14 @@ async function connectLiveTerminal(state) {
             for (let i = 0; i < data.length; i++) {
                 const ch = data[i];
                 if (ch === '\r') {
-                    if (termCmdBuffer.trim() === 'values') {
+                    const localCommand = termCmdBuffer.trim();
+                    if (localCommand === 'values' || localCommand === 'tools') {
                         commandRecorder.cancelLine();
                         termCmdBuffer = '';
                         term.writeln('');
-                        showValuesInTerminal(state);
-                        // The individual letters of "values" were already forwarded to the PTY
+                        if (localCommand === 'values') showValuesInTerminal(state);
+                        else showToolsInTerminal(state);
+                        // The individual letters of the command were already forwarded to the PTY
                         // as they were typed. Send Ctrl+C to cancel that pending input so the
                         // PTY doesn't execute it when the user next presses Enter.
                         _origWrite.call(client, '\x03');
