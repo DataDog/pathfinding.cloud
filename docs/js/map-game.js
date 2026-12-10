@@ -3062,6 +3062,14 @@ function updateGamePanel(state) {
         panelEl.querySelector('.mg-panel-focus-banner')?.remove();
     }
 
+    // Lab Values / Lab Tools / Lab Restrictions from the live lab header take
+    // priority on every screen, since the terminal can be open on any of them.
+    syncLiveInfoButtons(state);
+    if (LIVE_LAB_INFO_VIEWS[state.panelOverride]) {
+        renderGamePanelLiveInfo(panelEl, state);
+        return;
+    }
+
     // Node, edge, and companion selection are mutually exclusive
     const hasNode = state.selectedNode !== null && state.selectedNode !== undefined;
     const hasEdge = state.selectedEdge !== null && state.selectedEdge !== undefined;
@@ -7866,8 +7874,9 @@ function initMapGame(mapId, nodes, edges, companions, lab) {
         // Keys typed into the terminal, the flag box or any other form field
         // belong to that field, not the game (e.g. "m" in "aws ssm" must not
         // open the menu, and shell history arrows must not fly the helicopter).
+        // The same goes for the lab restrictions overlay, which handles Esc itself.
         if (e.target instanceof Element &&
-            e.target.closest('input, textarea, select, [contenteditable], .mg-terminal-panel')) {
+            e.target.closest('input, textarea, select, [contenteditable], .mg-terminal-panel, .mg-restrictions-overlay')) {
             return;
         }
         // Dismiss arcade start overlay on any key press
@@ -8488,6 +8497,13 @@ const SPINNER_FRAMES = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
 const SPINNER_MS = 100;
 // Reveal the shell regardless after this many ms, even if no visible output arrived.
 const SHELL_REVEAL_FALLBACK_MS = 10000;
+// Tools pre-installed in every live lab's browser terminal, shown in the idle
+// banner and by the Tools button / `tools` command.
+const LIVE_LAB_TOOLS = [
+    { name: 'aws-cli', description: 'AWS command line interface (aws)' },
+    { name: 'cloudfox', description: 'Find exploitable attack paths in cloud infrastructure' },
+    { name: 'pathrunner', description: 'Automate pathfinding.cloud privilege escalation paths' },
+];
 
 // Open or close the live lab panel (used when online play is enabled for the lab).
 async function togglePlayOnlineTerminal(state) {
@@ -8546,18 +8562,20 @@ async function ensureLiveLabSession() {
 // instance keeps its DOM node.
 function buildLiveLabPanel(state) {
     const panel = state._terminalPanelEl;
-    const labName = state.lab.displayName || state.lab.name || state.lab.slug || '';
     const vpId = `${state._mapId}-terminal-vp`;
     panel.innerHTML = `
         <div class="mg-terminal-header mg-live-header">
             <div class="mg-terminal-header-title">
                 <span class="mg-terminal-status-dot"></span>
-                <span class="mg-live-lab-name">Live Lab — ${labName}</span>
                 <span class="mg-live-lab-status"></span>
+            </div>
+            <div class="mg-live-header-info">
+                <button class="mg-terminal-btn mg-live-info-btn mg-lab-values-btn" aria-pressed="false" hidden>Lab Values</button>
+                <button class="mg-terminal-btn mg-live-info-btn mg-lab-tools-btn" aria-pressed="false" hidden>Lab Tools</button>
+                <button class="mg-terminal-btn mg-live-info-btn mg-lab-restrictions-btn" aria-haspopup="dialog" aria-pressed="false">Lab Restrictions</button>
             </div>
             <div class="mg-live-header-center">
                 <span class="mg-lab-countdown" hidden></span>
-                <button class="mg-terminal-btn mg-lab-values-btn" hidden>Values</button>
                 <div class="mg-live-flag-area" hidden data-dd-privacy="hidden"></div>
                 <div class="mg-live-action-area"></div>
             </div>
@@ -8570,7 +8588,9 @@ function buildLiveLabPanel(state) {
 
     panel.querySelector('.mg-terminal-close').addEventListener('click', () => closePlayOnlineTerminal(state));
     panel.querySelector('.mg-terminal-expand-btn').addEventListener('click', () => toggleExpandTerminal(state));
-    panel.querySelector('.mg-lab-values-btn').addEventListener('click', () => showValuesInTerminal(state));
+    panel.querySelector('.mg-lab-values-btn').addEventListener('click', () => showLiveLabInfo(state, 'live-values', { toggle: true }));
+    panel.querySelector('.mg-lab-tools-btn').addEventListener('click', () => showLiveLabInfo(state, 'live-tools', { toggle: true }));
+    panel.querySelector('.mg-lab-restrictions-btn').addEventListener('click', () => showLiveLabInfo(state, 'live-restrictions', { toggle: true }));
 
     state._liveLab = { phase: 'unknown' };
     state._liveLabPanelBuilt = true;
@@ -8605,8 +8625,9 @@ async function refreshLiveLab(state) {
     if (live.phase === 'none') disconnectLiveTerminal(state);
 }
 
-// Updates the compact single-row header: status dot, status text, countdown,
-// Values button, flag form or Mark Complete, and Start/End action.
+// Updates the compact single-row header: status dot, status text, Values and
+// Tools buttons, countdown, flag form or Mark Complete, and Start/End action.
+// The Restrictions button is always shown, so it is not touched here.
 function renderLiveLab(state) {
     const live = state._liveLab;
     const panel = state._terminalPanelEl;
@@ -8618,6 +8639,7 @@ function renderLiveLab(state) {
     const statusText = panel.querySelector('.mg-live-lab-status');
     const countdownEl = panel.querySelector('.mg-lab-countdown');
     const valuesBtn = panel.querySelector('.mg-lab-values-btn');
+    const toolsBtn = panel.querySelector('.mg-lab-tools-btn');
     const flagArea = panel.querySelector('.mg-live-flag-area');
     const actionArea = panel.querySelector('.mg-live-action-area');
 
@@ -8632,6 +8654,7 @@ function renderLiveLab(state) {
         statusText.textContent = '';
         countdownEl.hidden = true;
         valuesBtn.hidden = true;
+        toolsBtn.hidden = true;
         flagArea.hidden = true;
         const signInBtn = !window.pfAccount.current() || window.pfAccount.current().kind !== 'user'
             ? (window.pfAccount.signInAvailable()
@@ -8647,6 +8670,7 @@ function renderLiveLab(state) {
         statusText.textContent = minutes ? `Provisioning — about ${minutes} min` : 'Provisioning…';
         countdownEl.hidden = true;
         valuesBtn.hidden = true;
+        toolsBtn.hidden = true;
         flagArea.hidden = true;
         actionArea.replaceChildren(
             createElement('button', { className: 'mg-terminal-btn', onClick: () => endLiveLab(state) }, 'End lab'),
@@ -8654,6 +8678,8 @@ function renderLiveLab(state) {
     } else if (live.phase === 'ready') {
         statusText.textContent = 'Connected';
         valuesBtn.hidden = !Array.isArray(live.outputs) || live.outputs.length === 0;
+        toolsBtn.hidden = false;
+        if (state.panelOverride === 'live-values') updateGamePanel(state);
 
         // Countdown: MM:SS remaining
         if (live.endsAt) {
@@ -8683,6 +8709,8 @@ function renderLiveLab(state) {
             createElement('button', { className: 'mg-terminal-btn', onClick: () => endLiveLab(state) }, 'End lab'),
         );
     }
+
+    syncLiveLabValues(state);
 
     // Error messages write into the terminal as colored lines (handled in connectLiveTerminal),
     // but also surface in the status text for quick scanning.
@@ -8874,7 +8902,11 @@ function renderIdleBanner(state) {
     term.reset();
     term.write(HIDE_CURSOR);
     term.writeln('\x1b[2mThis lab runs in a private, temporary AWS environment.\x1b[0m');
-    term.writeln('\x1b[2mType \x1b[0m\x1b[1mstart\x1b[0m\x1b[2m to launch it. Type \x1b[0m\x1b[1mvalues\x1b[0m\x1b[2m to see details about the lab including account ARNs and resource names.\x1b[0m');
+    term.writeln('\x1b[2mOnline labs have guardrails that protect the hosted accounts. Type \x1b[0m\x1b[1mrestrictions\x1b[0m\x1b[2m for details.\x1b[0m');
+    term.writeln('');
+    term.writeln('\x1b[2mType \x1b[0m\x1b[1mstart\x1b[0m\x1b[2m to launch it.\x1b[0m');
+    term.writeln('\x1b[2mType \x1b[0m\x1b[1mvalues\x1b[0m\x1b[2m to see details about the lab including account ARNs and resource names.\x1b[0m');
+    term.writeln(`\x1b[2mTools pre-installed: \x1b[0m\x1b[1m${LIVE_LAB_TOOLS.map(tool => tool.name).join(', ')}\x1b[0m`);
     term.writeln('');
     term.write('\x1b[2m$ \x1b[0m');
     term.options.disableStdin = false;
@@ -8890,10 +8922,16 @@ function renderIdleBanner(state) {
                 if (state._idleInputSub) { state._idleInputSub.dispose(); state._idleInputSub = null; }
                 launchLiveLab(state);
             } else if (cmd === 'values') {
-                showValuesInTerminal(state);
+                showLiveLabInfo(state, 'live-values');
+                term.write('\x1b[2m$ \x1b[0m');
+            } else if (cmd === 'tools') {
+                showLiveLabInfo(state, 'live-tools');
+                term.write('\x1b[2m$ \x1b[0m');
+            } else if (cmd === 'restrictions') {
+                showLiveLabInfo(state, 'live-restrictions');
                 term.write('\x1b[2m$ \x1b[0m');
             } else {
-                term.writeln('\x1b[2mCommands: \x1b[0m\x1b[1mstart\x1b[0m\x1b[2m  \x1b[0m\x1b[1mvalues\x1b[0m');
+                term.writeln('\x1b[2mCommands: \x1b[0m\x1b[1mstart\x1b[0m\x1b[2m  \x1b[0m\x1b[1mvalues\x1b[0m\x1b[2m  \x1b[0m\x1b[1mtools\x1b[0m\x1b[2m  \x1b[0m\x1b[1mrestrictions\x1b[0m');
                 term.write('\x1b[2m$ \x1b[0m');
             }
         } else if (data === '\x7f' || data === '\b') {
@@ -8928,6 +8966,428 @@ function showValuesInTerminal(state) {
     }
     term.writeln('');
 }
+
+// Prints the tools pre-installed in the lab's terminal. Like the values
+// listing, it works before and after the lab starts.
+function showToolsInTerminal(state) {
+    const term = state._xtermInstance;
+    if (!term) return;
+    const maxLen = Math.max(...LIVE_LAB_TOOLS.map(tool => tool.name.length));
+    term.writeln('\x1b[2m── Pre-installed Tools ──\x1b[0m');
+    for (const tool of LIVE_LAB_TOOLS) {
+        term.writeln(`  \x1b[1m${tool.name.padEnd(maxLen)}\x1b[0m  \x1b[2m${tool.description}\x1b[0m`);
+    }
+    term.writeln('');
+}
+
+// The guardrails that online labs add, explained once in a dialog over the map
+// rather than printed into the terminal: it is prose to read, not values to
+// copy, and the terminal may be too short to show it without scrolling. It says
+// what learners need so tool results and AccessDenied errors don't confuse
+// them, and no more, since the details of the guardrails protect the hosted
+// accounts.
+const LAB_RESTRICTIONS = [
+    {
+        heading: '"Admin" roles aren\'t fully admin',
+        bodyHtml: 'Many labs end at a role with <code>AdministratorAccess</code>, or with you giving the starting user admin access. But to protect our labs from abuse, service control policies (SCPs) and permissions boundaries limit what these principals can really do. Everything you need to get the flag is within the boundaries.',
+    },
+    {
+        heading: 'Admin checks come back negative',
+        bodyHtml: 'CloudFox and other tools that use <code>iam:SimulatePrincipalPolicy</code> include SCPs and permissions boundaries in their evaluation, so they won\'t report these roles as admin. In an account without the guardrails, the same role would be reported as admin.',
+    },
+    {
+        heading: 'Some actions return AccessDenied',
+        bodyHtml: 'Actions the lab doesn\'t need may be blocked. If a call that isn\'t part of the attack path fails with AccessDenied, that\'s one of our guardrails.',
+    },
+    {
+        heading: 'Labs are time-limited',
+        bodyHtml: 'The environment is deleted when the timer runs out, along with anything you created in it.',
+    },
+    {
+        heading: 'Want it without guardrails?',
+        bodyHtml: 'Deploy the lab in your own AWS account with <a href="https://github.com/DataDog/pathfinding-labs" target="_blank" rel="noopener noreferrer">pathfinding-labs</a>.',
+    },
+];
+const LAB_RESTRICTIONS_HTML = LAB_RESTRICTIONS
+    .map(({ heading, bodyHtml }) => `<h4>${escapeHtmlGame(heading)}</h4><p>${bodyHtml}</p>`)
+    .join('');
+
+// Builds the restrictions overlay inside the map area on first use.
+function buildRestrictionsOverlay(state) {
+    const canvasArea = state._canvasWrapEl.querySelector('.mg-canvas-area');
+    const titleId = `${state._mapId}-restrictions-title`;
+    const overlay = document.createElement('div');
+    overlay.className = 'mg-restrictions-overlay';
+    overlay.hidden = true;
+    overlay.innerHTML = `
+        <div class="mg-restrictions-dialog" role="dialog" aria-labelledby="${titleId}" tabindex="-1">
+            <div class="mg-restrictions-header">
+                <h3 id="${titleId}">Online lab restrictions</h3>
+                <button class="mg-restrictions-close" aria-label="Close">&times;</button>
+            </div>
+            <div class="mg-restrictions-body">${LAB_RESTRICTIONS_HTML}</div>
+        </div>`;
+    overlay.querySelector('.mg-restrictions-close').addEventListener('click', () => closeRestrictionsOverlay(state));
+    // A click on the dimmed backdrop (outside the dialog) closes it. Clicks
+    // inside must not reach the canvas hit-tests underneath either way.
+    overlay.addEventListener('click', (event) => {
+        event.stopPropagation();
+        if (event.target === overlay) closeRestrictionsOverlay(state);
+    });
+    overlay.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') {
+            event.stopPropagation();
+            closeRestrictionsOverlay(state);
+        }
+    });
+    canvasArea.appendChild(overlay);
+    state._restrictionsOverlayEl = overlay;
+    return overlay;
+}
+
+function openRestrictionsOverlay(state) {
+    const overlay = state._restrictionsOverlayEl || buildRestrictionsOverlay(state);
+    if (!overlay.hidden) return;
+    // Return focus where it was (usually the terminal) when the overlay closes.
+    state._restrictionsReturnFocusEl = document.activeElement;
+    // Match the game's palette (parchment or dark, per the current sky), the
+    // same way openGameMenu styles the pause menu. Set on every open because
+    // the palette changes with the sky style.
+    const palette = state.palette;
+    // hudBg is slightly translucent for the canvas HUD; drop its alpha so the
+    // map doesn't show through the dialog.
+    overlay.style.setProperty('--game-hud-bg', palette.hudBg.replace(/rgba\(([^,]+),([^,]+),([^,]+),[^)]+\)/, 'rgb($1,$2,$3)'));
+    overlay.style.setProperty('--game-hud-border', palette.hudBorder);
+    overlay.style.setProperty('--game-hud-text', palette.hudText);
+    overlay.style.setProperty('--game-hud-text-muted', palette.hudTextMuted);
+    overlay.style.setProperty('--game-accent', palette.accentGold);
+    overlay.style.setProperty('--game-separator', palette.separator);
+    overlay.hidden = false;
+    state._terminalPanelEl?.querySelector('.mg-lab-restrictions-btn')?.setAttribute('aria-expanded', 'true');
+    overlay.querySelector('.mg-restrictions-dialog').focus();
+}
+
+function closeRestrictionsOverlay(state) {
+    const overlay = state._restrictionsOverlayEl;
+    if (!overlay || overlay.hidden) return;
+    overlay.hidden = true;
+    state._terminalPanelEl?.querySelector('.mg-lab-restrictions-btn')?.setAttribute('aria-expanded', 'false');
+    const returnFocusEl = state._restrictionsReturnFocusEl;
+    state._restrictionsReturnFocusEl = null;
+    if (returnFocusEl && returnFocusEl.isConnected) returnFocusEl.focus();
+}
+
+function toggleRestrictionsOverlay(state) {
+    if (state._restrictionsOverlayEl && !state._restrictionsOverlayEl.hidden) closeRestrictionsOverlay(state);
+    else openRestrictionsOverlay(state);
+}
+
+// ---- Live lab info in the side panel ----
+//
+// Where Lab Values, Lab Tools and Lab Restrictions show up. true: as views in
+// the side panel (the one the Next/Back buttons drive), set through
+// state.panelOverride so any navigation returns to the lab guide. false: the
+// earlier behavior, values and tools printed into the terminal and
+// restrictions in a dialog over the map.
+const LIVE_LAB_INFO_IN_SIDE_PANEL = true;
+
+// panelOverride values for the side panel views, with their header button.
+const LIVE_LAB_INFO_VIEWS = {
+    'live-values': { title: 'Lab Values', buttonSelector: '.mg-lab-values-btn' },
+    'live-tools': { title: 'Lab Tools', buttonSelector: '.mg-lab-tools-btn' },
+    'live-restrictions': { title: 'Lab Restrictions', buttonSelector: '.mg-lab-restrictions-btn' },
+};
+
+// Shows one of the live lab info views. Header buttons pass toggle so a
+// second click goes back to the lab guide; terminal commands always open.
+function showLiveLabInfo(state, view, { toggle = false } = {}) {
+    if (!LIVE_LAB_INFO_IN_SIDE_PANEL) {
+        if (view === 'live-values') showValuesInTerminal(state);
+        else if (view === 'live-tools') showToolsInTerminal(state);
+        else if (toggle) toggleRestrictionsOverlay(state);
+        else openRestrictionsOverlay(state);
+        return;
+    }
+    state.panelOverride = toggle && state.panelOverride === view ? null : view;
+    updateGamePanel(state);
+    if (state.panelOverride === view) state._panelEl?.scrollTo?.({ top: 0 });
+}
+
+// Marks the header button of the open view as pressed.
+function syncLiveInfoButtons(state) {
+    const terminalPanel = state._terminalPanelEl;
+    if (!terminalPanel) return;
+    for (const [view, { buttonSelector }] of Object.entries(LIVE_LAB_INFO_VIEWS)) {
+        const button = terminalPanel.querySelector(buttonSelector);
+        if (!button) continue;
+        const isOpen = state.panelOverride === view;
+        button.classList.toggle('mg-live-info-btn-active', isOpen);
+        button.setAttribute('aria-pressed', String(isOpen));
+    }
+}
+
+// Renders the open live lab info view in the side panel, laid out like the
+// lab overview and node/hop views: one .mg-panel-section per topic under an
+// uppercase section label, values as key/value pills.
+function renderGamePanelLiveInfo(panelEl, state) {
+    const view = state.panelOverride;
+    const sectionLabel = LIVE_LAB_INFO_VIEWS[view].title;
+    let html = '';
+
+    if (view === 'live-values') {
+        const outputs = state._liveLab?.outputs;
+        const hasValues = Array.isArray(outputs) && outputs.length > 0;
+        html = `
+            <div class="mg-panel-section">
+                <span class="mg-section-label">${sectionLabel}</span>
+                <p class="mg-panel-body">${hasValues
+                    ? 'Account ARNs, resource names and other details for this lab. Click a value to copy it.'
+                    : 'Values appear here once the lab has started.'}</p>
+            </div>
+            ${hasValues ? `
+            <div class="mg-panel-section">
+                <div class="lab-kv-pill-stack mg-pill-stack">
+                    ${outputs.map((row, rowIndex) => `
+                    <div class="lab-kv-pill-row-full">
+                        <button type="button" class="lab-kv-pill mg-live-value-pill" data-value-index="${rowIndex}" title="Copy ${escapeHtmlGame(row.label || 'value')}">
+                            <span class="lab-kv-pill-key">${escapeHtmlGame(row.label || '')}</span>
+                            <span class="lab-kv-pill-value lab-kv-pill-node">${escapeHtmlGame(row.value || '')}</span>
+                            <span class="mg-live-value-copy" aria-hidden="true">${LIVE_COPY_ICON_SVG}</span>
+                        </button>
+                    </div>`).join('')}
+                </div>
+            </div>` : ''}`;
+    } else if (view === 'live-tools') {
+        html = `
+            <div class="mg-panel-section">
+                <span class="mg-section-label">${sectionLabel}</span>
+                <p class="mg-panel-body">Pre-installed in this lab's terminal, ready to use.</p>
+            </div>
+            ${LIVE_LAB_TOOLS.map(tool => `
+            <div class="mg-panel-section mg-live-tool">
+                <code class="mg-code-pill">${escapeHtmlGame(tool.name)}</code>
+                <p class="mg-panel-body">${escapeHtmlGame(tool.description)}</p>
+            </div>`).join('')}`;
+    } else {
+        html = `
+            <div class="mg-panel-section">
+                <span class="mg-section-label">${sectionLabel}</span>
+                <p class="mg-panel-body">Online labs run in hosted AWS accounts, so they have guardrails the self-hosted version doesn't.</p>
+            </div>
+            ${LAB_RESTRICTIONS.map(({ heading, bodyHtml }) => `
+            <div class="mg-panel-section">
+                <span class="mg-section-label">${escapeHtmlGame(heading)}</span>
+                <p class="mg-panel-body">${bodyHtml}</p>
+            </div>`).join('')}`;
+    }
+
+    html += `
+        <div class="mg-panel-section mg-next-prompt">
+            <p class="mg-panel-body"><button type="button" class="mg-live-info-back">&larr; Return to the lab guide</button></p>
+        </div>`;
+
+    panelEl.innerHTML = html;
+
+    panelEl.querySelector('.mg-live-info-back').addEventListener('click', () => {
+        state.panelOverride = null;
+        updateGamePanel(state);
+    });
+    for (const valuePill of panelEl.querySelectorAll('.mg-live-value-pill')) {
+        valuePill.addEventListener('click', () => {
+            const row = state._liveLab?.outputs?.[Number(valuePill.dataset.valueIndex)];
+            if (!row || !navigator.clipboard) return;
+            navigator.clipboard.writeText(row.value || '').then(() => {
+                valuePill.classList.add('copied');
+                setTimeout(() => valuePill.classList.remove('copied'), 1500);
+            });
+        });
+    }
+}
+
+// ---- Live values in the lab guide ----
+//
+// While a lab is running, the side panel shows the lab's real values in place
+// of the placeholders the guide is written with ({account_id}, {region},
+// {suffix}, ...), so commands work as pasted. The values come from the lab's
+// Terraform outputs (the Lab Values rows); see computeLiveLabSubstitutions.
+
+const LIVE_ARN_ACCOUNT_RE = /^arn:aws[a-z-]*:[^:]*:[^:]*:(\d{12}):/;
+const LIVE_PLACEHOLDER_RE = /\{([a-z][a-z0-9_]*)\}/g;
+
+// Works out placeholder -> live value from the lab's outputs, in three passes,
+// each only filling placeholders the earlier ones left open:
+//   1. {account_id} from the account in starting_user_arn (every lab has it).
+//   2. By output name: an output named like the placeholder, or ending in
+//      _<placeholder> when only one does ({pool_id} <- identity_pool_id).
+//   3. By shape: the lab's own placeholder ARNs (attack map nodes) matched
+//      against the output values, so arn:aws:s3:::pl-...-{account_id}-{suffix}
+//      against target_bucket_arn yields {suffix}, and
+//      arn:aws:ssm:{region}:{account_id}:... yields {region}. If {region} is
+//      still open after that, any regional ARN in the outputs supplies it.
+// placeholderNames limits passes 2 and 3 to placeholders the lab actually
+// uses. Secret and sensitive outputs are never used.
+function computeLiveLabSubstitutions(outputs, placeholderNames, arnTemplates) {
+    const substitutions = {};
+    const usableRows = outputs.filter(row => row && typeof row.value === 'string' && row.value && !row.secret && !row.sensitive);
+
+    const startingArnRow = usableRows.find(row => row.key === 'starting_user_arn')
+        || usableRows.find(row => LIVE_ARN_ACCOUNT_RE.test(row.value));
+    const accountId = startingArnRow?.value.match(LIVE_ARN_ACCOUNT_RE)?.[1];
+    if (accountId) substitutions['{account_id}'] = accountId;
+
+    for (const name of placeholderNames) {
+        const placeholder = `{${name}}`;
+        if (substitutions[placeholder]) continue;
+        const exactRow = usableRows.find(row => row.key === name);
+        const suffixRows = usableRows.filter(row => row.key.endsWith(`_${name}`));
+        const row = exactRow || (suffixRows.length === 1 ? suffixRows[0] : null);
+        if (row) substitutions[placeholder] = row.value;
+    }
+
+    const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    for (const template of arnTemplates) {
+        // Known placeholders become their literal values; open ones become a
+        // capture group that stops at ARN separators. groupNames[i] is the
+        // placeholder captured by group i + 1.
+        const groupNames = [];
+        let pattern = '';
+        let lastIndex = 0;
+        for (const match of template.matchAll(LIVE_PLACEHOLDER_RE)) {
+            pattern += escapeRe(template.slice(lastIndex, match.index));
+            const known = substitutions[match[0]];
+            if (known !== undefined) {
+                pattern += escapeRe(known);
+            } else if (placeholderNames.has(match[1])) {
+                pattern += '([^:/\\s]+?)';
+                groupNames.push(match[1]);
+            } else {
+                pattern = null;
+                break;
+            }
+            lastIndex = match.index + match[0].length;
+        }
+        if (pattern === null || groupNames.length === 0) continue;
+        const templateRe = new RegExp(`^${pattern}${escapeRe(template.slice(lastIndex))}$`);
+        for (const row of usableRows) {
+            const match = row.value.match(templateRe);
+            if (!match) continue;
+            // A placeholder used twice in one template must capture the same value.
+            const captured = {};
+            const consistent = groupNames.every((name, groupIndex) => {
+                const value = match[groupIndex + 1];
+                if (captured[name] !== undefined && captured[name] !== value) return false;
+                captured[name] = value;
+                return true;
+            });
+            if (!consistent) continue;
+            for (const [name, value] of Object.entries(captured)) substitutions[`{${name}}`] = value;
+            break;
+        }
+    }
+
+    // {region} for labs whose placeholder ARNs don't carry it: the region of
+    // any regional ARN in the outputs (labs deploy to a single region).
+    if (placeholderNames.has('region') && !substitutions['{region}']) {
+        const regionalArnRe = /^arn:aws[a-z-]*:[^:]+:([a-z]{2}(?:-[a-z]+)+-\d):/;
+        const region = usableRows.map(row => row.value.match(regionalArnRe)?.[1]).find(Boolean);
+        if (region) substitutions['{region}'] = region;
+    }
+    return substitutions;
+}
+
+// Placeholder -> live value for the running lab, or null when there is no
+// running lab or nothing to fill in.
+function liveLabSubstitutionsFor(state) {
+    const live = state._liveLab;
+    if (live?.phase !== 'ready' || !Array.isArray(live.outputs)) return null;
+    // Multi-account labs use per-account placeholders ({prod_account_id}, ...)
+    // that one starting ARN can't resolve; none are playable online today.
+    if ((state.lab?.cloud || 'aws') !== 'aws' || (state.lab?.environments?.length || 0) > 1) return null;
+
+    // The placeholders and placeholder ARNs this lab uses don't change, so
+    // collect them once per game instance.
+    if (!state._livePlaceholderInfo) {
+        const labText = JSON.stringify(state.lab || {});
+        const arnTemplates = [...(state.nodes || []), ...(state.companions || [])]
+            .map(item => item?.arn)
+            .filter(arn => typeof arn === 'string' && arn.includes('{'));
+        state._livePlaceholderInfo = {
+            placeholderNames: new Set([...labText.matchAll(LIVE_PLACEHOLDER_RE)].map(match => match[1])),
+            arnTemplates,
+        };
+    }
+    const { placeholderNames, arnTemplates } = state._livePlaceholderInfo;
+    const substitutions = computeLiveLabSubstitutions(live.outputs, placeholderNames, arnTemplates);
+    return Object.keys(substitutions).length > 0 ? substitutions : null;
+}
+
+// Placeholder -> live value currently applied to the panel, or null.
+function liveLabSubstitutions(state) {
+    return state._liveSubstitutions || null;
+}
+
+// Called whenever the live lab re-renders. When the live values appear,
+// change or go away (lab ready / ended), re-render the side panel so it
+// switches between live values and placeholders.
+function syncLiveLabValues(state) {
+    const substitutions = liveLabSubstitutionsFor(state);
+    if (JSON.stringify(substitutions) === JSON.stringify(state._liveSubstitutions || null)) return;
+    state._liveSubstitutions = substitutions;
+    ensureLiveValuesObserver(state);
+    updateGamePanel(state);
+}
+
+// The side panel is re-rendered from many places (navigation, hint reveals,
+// command toggles), so instead of touching each renderer, a MutationObserver
+// fills in live values whenever panel content changes.
+function ensureLiveValuesObserver(state) {
+    const panelEl = state._panelEl;
+    if (!panelEl || state._liveValuesObserver) return;
+    const observer = new MutationObserver(() => {
+        applyLiveLabValues(panelEl, state);
+        // Our own edits queue more records; drop them so they don't loop.
+        observer.takeRecords();
+    });
+    observer.observe(panelEl, { childList: true, subtree: true, characterData: true });
+    state._liveValuesObserver = observer;
+    applyLiveLabValues(panelEl, state);
+}
+
+// Replaces placeholders in the panel's text with highlighted live values, and
+// in title attributes (ARN tooltips) with plain ones. Edits text nodes in
+// place so event listeners on the rendered elements survive.
+function applyLiveLabValues(panelEl, state) {
+    const substitutions = liveLabSubstitutions(state);
+    if (!substitutions) return;
+    const placeholders = Object.keys(substitutions);
+    const placeholderRe = new RegExp(placeholders.map(p => p.replace(/[{}]/g, '\\$&')).join('|'), 'g');
+
+    const walker = document.createTreeWalker(panelEl, NodeFilter.SHOW_TEXT);
+    const textNodes = [];
+    while (walker.nextNode()) {
+        if (placeholders.some(p => walker.currentNode.nodeValue.includes(p))) textNodes.push(walker.currentNode);
+    }
+    for (const textNode of textNodes) {
+        const fragment = document.createDocumentFragment();
+        let lastIndex = 0;
+        for (const match of textNode.nodeValue.matchAll(placeholderRe)) {
+            fragment.append(textNode.nodeValue.slice(lastIndex, match.index));
+            const valueSpan = document.createElement('span');
+            valueSpan.className = 'mg-live-var';
+            valueSpan.title = 'From your running lab';
+            valueSpan.textContent = substitutions[match[0]];
+            fragment.append(valueSpan);
+            lastIndex = match.index + match[0].length;
+        }
+        fragment.append(textNode.nodeValue.slice(lastIndex));
+        textNode.replaceWith(fragment);
+    }
+    for (const titledEl of panelEl.querySelectorAll('[title*="{"]')) {
+        titledEl.title = titledEl.title.replace(placeholderRe, match => substitutions[match]);
+    }
+}
+
+const LIVE_COPY_ICON_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
 
 // Braille spinner written into xterm so the learner never sees a stuck screen
 // during a long Terraform provisioning wait.
@@ -9186,7 +9646,8 @@ async function connectLiveTerminal(state) {
     live.terminalClient = client;
     live.detachTerminal = xtermModule.attachXterm(term, client, { fit: state._xtermFitAddon });
 
-    // Intercept the `values` command so it never reaches the PTY.
+    // Intercept the `values`, `tools` and `restrictions` commands so they never
+    // reach the PTY.
     //
     // attachXterm's onData handler does `client.write(text)` — a live property
     // lookup on the `client` object each time it fires, not a captured reference.
@@ -9199,6 +9660,11 @@ async function connectLiveTerminal(state) {
     // but no command executes and no "command not found" appears.
     //
     // The same wrapper feeds the command recorder (createCommandRecorder).
+    const localTerminalCommands = {
+        values: (labState) => showLiveLabInfo(labState, 'live-values'),
+        tools: (labState) => showLiveLabInfo(labState, 'live-tools'),
+        restrictions: (labState) => showLiveLabInfo(labState, 'live-restrictions'),
+    };
     let termCmdBuffer = '';
     const _origWrite = client.write;
     client.write = function(data) {
@@ -9207,12 +9673,13 @@ async function connectLiveTerminal(state) {
             for (let i = 0; i < data.length; i++) {
                 const ch = data[i];
                 if (ch === '\r') {
-                    if (termCmdBuffer.trim() === 'values') {
+                    const localCommand = localTerminalCommands[termCmdBuffer.trim()];
+                    if (localCommand) {
                         commandRecorder.cancelLine();
                         termCmdBuffer = '';
                         term.writeln('');
-                        showValuesInTerminal(state);
-                        // The individual letters of "values" were already forwarded to the PTY
+                        localCommand(state);
+                        // The individual letters of the command were already forwarded to the PTY
                         // as they were typed. Send Ctrl+C to cancel that pending input so the
                         // PTY doesn't execute it when the user next presses Enter.
                         _origWrite.call(client, '\x03');
