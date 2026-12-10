@@ -7866,8 +7866,9 @@ function initMapGame(mapId, nodes, edges, companions, lab) {
         // Keys typed into the terminal, the flag box or any other form field
         // belong to that field, not the game (e.g. "m" in "aws ssm" must not
         // open the menu, and shell history arrows must not fly the helicopter).
+        // The same goes for the lab restrictions overlay, which handles Esc itself.
         if (e.target instanceof Element &&
-            e.target.closest('input, textarea, select, [contenteditable], .mg-terminal-panel')) {
+            e.target.closest('input, textarea, select, [contenteditable], .mg-terminal-panel, .mg-restrictions-overlay')) {
             return;
         }
         // Dismiss arcade start overlay on any key press
@@ -8553,18 +8554,17 @@ async function ensureLiveLabSession() {
 // instance keeps its DOM node.
 function buildLiveLabPanel(state) {
     const panel = state._terminalPanelEl;
-    const labName = state.lab.displayName || state.lab.name || state.lab.slug || '';
     const vpId = `${state._mapId}-terminal-vp`;
     panel.innerHTML = `
         <div class="mg-terminal-header mg-live-header">
             <div class="mg-terminal-header-title">
                 <span class="mg-terminal-status-dot"></span>
-                <span class="mg-live-lab-name">Live Lab — ${labName}</span>
                 <span class="mg-live-lab-status"></span>
             </div>
             <div class="mg-live-header-info">
                 <button class="mg-terminal-btn mg-live-info-btn mg-lab-values-btn" hidden>Values</button>
                 <button class="mg-terminal-btn mg-live-info-btn mg-lab-tools-btn" hidden>Tools</button>
+                <button class="mg-terminal-btn mg-live-info-btn mg-lab-restrictions-btn" aria-haspopup="dialog" aria-expanded="false">Restrictions</button>
             </div>
             <div class="mg-live-header-center">
                 <span class="mg-lab-countdown" hidden></span>
@@ -8582,6 +8582,7 @@ function buildLiveLabPanel(state) {
     panel.querySelector('.mg-terminal-expand-btn').addEventListener('click', () => toggleExpandTerminal(state));
     panel.querySelector('.mg-lab-values-btn').addEventListener('click', () => showValuesInTerminal(state));
     panel.querySelector('.mg-lab-tools-btn').addEventListener('click', () => showToolsInTerminal(state));
+    panel.querySelector('.mg-lab-restrictions-btn').addEventListener('click', () => toggleRestrictionsOverlay(state));
 
     state._liveLab = { phase: 'unknown' };
     state._liveLabPanelBuilt = true;
@@ -8618,6 +8619,7 @@ async function refreshLiveLab(state) {
 
 // Updates the compact single-row header: status dot, status text, Values and
 // Tools buttons, countdown, flag form or Mark Complete, and Start/End action.
+// The Restrictions button is always shown, so it is not touched here.
 function renderLiveLab(state) {
     const live = state._liveLab;
     const panel = state._terminalPanelEl;
@@ -8889,6 +8891,8 @@ function renderIdleBanner(state) {
     term.reset();
     term.write(HIDE_CURSOR);
     term.writeln('\x1b[2mThis lab runs in a private, temporary AWS environment.\x1b[0m');
+    term.writeln('\x1b[2mOnline labs have guardrails that protect the hosted accounts. Type \x1b[0m\x1b[1mrestrictions\x1b[0m\x1b[2m for details.\x1b[0m');
+    term.writeln('');
     term.writeln('\x1b[2mType \x1b[0m\x1b[1mstart\x1b[0m\x1b[2m to launch it.\x1b[0m');
     term.writeln('\x1b[2mType \x1b[0m\x1b[1mvalues\x1b[0m\x1b[2m to see details about the lab including account ARNs and resource names.\x1b[0m');
     term.writeln(`\x1b[2mTools pre-installed: \x1b[0m\x1b[1m${LIVE_LAB_TOOLS.map(tool => tool.name).join(', ')}\x1b[0m`);
@@ -8912,8 +8916,11 @@ function renderIdleBanner(state) {
             } else if (cmd === 'tools') {
                 showToolsInTerminal(state);
                 term.write('\x1b[2m$ \x1b[0m');
+            } else if (cmd === 'restrictions') {
+                openRestrictionsOverlay(state);
+                term.write('\x1b[2m$ \x1b[0m');
             } else {
-                term.writeln('\x1b[2mCommands: \x1b[0m\x1b[1mstart\x1b[0m\x1b[2m  \x1b[0m\x1b[1mvalues\x1b[0m\x1b[2m  \x1b[0m\x1b[1mtools\x1b[0m');
+                term.writeln('\x1b[2mCommands: \x1b[0m\x1b[1mstart\x1b[0m\x1b[2m  \x1b[0m\x1b[1mvalues\x1b[0m\x1b[2m  \x1b[0m\x1b[1mtools\x1b[0m\x1b[2m  \x1b[0m\x1b[1mrestrictions\x1b[0m');
                 term.write('\x1b[2m$ \x1b[0m');
             }
         } else if (data === '\x7f' || data === '\b') {
@@ -8960,6 +8967,83 @@ function showToolsInTerminal(state) {
         term.writeln(`  \x1b[1m${tool.name.padEnd(maxLen)}\x1b[0m  \x1b[2m${tool.description}\x1b[0m`);
     }
     term.writeln('');
+}
+
+// The guardrails that online labs add, explained once in a dialog over the map
+// rather than printed into the terminal: it is prose to read, not values to
+// copy, and the terminal may be too short to show it without scrolling. It says
+// what learners need so tool results and AccessDenied errors don't confuse
+// them, and no more, since the details of the guardrails protect the hosted
+// accounts.
+const LAB_RESTRICTIONS_HTML = `
+    <p class="mg-restrictions-lead">Online labs run in hosted AWS accounts, so each one has guardrails that the self-hosted version doesn't. They don't change how the attack path works.</p>
+    <h4>"Admin" roles aren't fully admin</h4>
+    <p>Many labs end at a role with <code>AdministratorAccess</code>. In online labs, service control policies (SCPs) and a permissions boundary limit what that role can actually do. Reaching the role is still the goal, and the lab's objective doesn't need anything the guardrails block.</p>
+    <h4>Admin checks come back negative</h4>
+    <p>CloudFox and other tools that use <code>iam:SimulatePrincipalPolicy</code> include SCPs and permissions boundaries in their evaluation, so they won't report these roles as admin. In an account without the guardrails, the same role would be reported as admin.</p>
+    <h4>Some actions return AccessDenied</h4>
+    <p>Actions the lab doesn't need may be blocked. If a call that isn't part of the attack path fails with AccessDenied, that's a guardrail, not a mistake in your approach.</p>
+    <h4>Labs are time-limited</h4>
+    <p>The environment is deleted when the timer runs out, along with anything you created in it.</p>
+    <h4>Want it without guardrails?</h4>
+    <p>Deploy the lab in your own AWS account with <a href="https://github.com/DataDog/pathfinding-labs" target="_blank" rel="noopener noreferrer">pathfinding-labs</a>.</p>`;
+
+// Builds the restrictions overlay inside the map area on first use.
+function buildRestrictionsOverlay(state) {
+    const canvasArea = state._canvasWrapEl.querySelector('.mg-canvas-area');
+    const titleId = `${state._mapId}-restrictions-title`;
+    const overlay = document.createElement('div');
+    overlay.className = 'mg-restrictions-overlay';
+    overlay.hidden = true;
+    overlay.innerHTML = `
+        <div class="mg-restrictions-dialog" role="dialog" aria-labelledby="${titleId}" tabindex="-1">
+            <div class="mg-restrictions-header">
+                <h3 id="${titleId}">Online lab restrictions</h3>
+                <button class="mg-restrictions-close" aria-label="Close">&times;</button>
+            </div>
+            <div class="mg-restrictions-body">${LAB_RESTRICTIONS_HTML}</div>
+        </div>`;
+    overlay.querySelector('.mg-restrictions-close').addEventListener('click', () => closeRestrictionsOverlay(state));
+    // A click on the dimmed backdrop (outside the dialog) closes it. Clicks
+    // inside must not reach the canvas hit-tests underneath either way.
+    overlay.addEventListener('click', (event) => {
+        event.stopPropagation();
+        if (event.target === overlay) closeRestrictionsOverlay(state);
+    });
+    overlay.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') {
+            event.stopPropagation();
+            closeRestrictionsOverlay(state);
+        }
+    });
+    canvasArea.appendChild(overlay);
+    state._restrictionsOverlayEl = overlay;
+    return overlay;
+}
+
+function openRestrictionsOverlay(state) {
+    const overlay = state._restrictionsOverlayEl || buildRestrictionsOverlay(state);
+    if (!overlay.hidden) return;
+    // Return focus where it was (usually the terminal) when the overlay closes.
+    state._restrictionsReturnFocusEl = document.activeElement;
+    overlay.hidden = false;
+    state._terminalPanelEl?.querySelector('.mg-lab-restrictions-btn')?.setAttribute('aria-expanded', 'true');
+    overlay.querySelector('.mg-restrictions-dialog').focus();
+}
+
+function closeRestrictionsOverlay(state) {
+    const overlay = state._restrictionsOverlayEl;
+    if (!overlay || overlay.hidden) return;
+    overlay.hidden = true;
+    state._terminalPanelEl?.querySelector('.mg-lab-restrictions-btn')?.setAttribute('aria-expanded', 'false');
+    const returnFocusEl = state._restrictionsReturnFocusEl;
+    state._restrictionsReturnFocusEl = null;
+    if (returnFocusEl && returnFocusEl.isConnected) returnFocusEl.focus();
+}
+
+function toggleRestrictionsOverlay(state) {
+    if (state._restrictionsOverlayEl && !state._restrictionsOverlayEl.hidden) closeRestrictionsOverlay(state);
+    else openRestrictionsOverlay(state);
 }
 
 // Braille spinner written into xterm so the learner never sees a stuck screen
@@ -9219,7 +9303,8 @@ async function connectLiveTerminal(state) {
     live.terminalClient = client;
     live.detachTerminal = xtermModule.attachXterm(term, client, { fit: state._xtermFitAddon });
 
-    // Intercept the `values` and `tools` commands so they never reach the PTY.
+    // Intercept the `values`, `tools` and `restrictions` commands so they never
+    // reach the PTY.
     //
     // attachXterm's onData handler does `client.write(text)` — a live property
     // lookup on the `client` object each time it fires, not a captured reference.
@@ -9232,6 +9317,11 @@ async function connectLiveTerminal(state) {
     // but no command executes and no "command not found" appears.
     //
     // The same wrapper feeds the command recorder (createCommandRecorder).
+    const localTerminalCommands = {
+        values: showValuesInTerminal,
+        tools: showToolsInTerminal,
+        restrictions: openRestrictionsOverlay,
+    };
     let termCmdBuffer = '';
     const _origWrite = client.write;
     client.write = function(data) {
@@ -9240,13 +9330,12 @@ async function connectLiveTerminal(state) {
             for (let i = 0; i < data.length; i++) {
                 const ch = data[i];
                 if (ch === '\r') {
-                    const localCommand = termCmdBuffer.trim();
-                    if (localCommand === 'values' || localCommand === 'tools') {
+                    const localCommand = localTerminalCommands[termCmdBuffer.trim()];
+                    if (localCommand) {
                         commandRecorder.cancelLine();
                         termCmdBuffer = '';
                         term.writeln('');
-                        if (localCommand === 'values') showValuesInTerminal(state);
-                        else showToolsInTerminal(state);
+                        localCommand(state);
                         // The individual letters of the command were already forwarded to the PTY
                         // as they were typed. Send Ctrl+C to cancel that pending input so the
                         // PTY doesn't execute it when the user next presses Enter.
