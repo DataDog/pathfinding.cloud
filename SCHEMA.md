@@ -4,9 +4,12 @@ This document defines the YAML schema used for documenting cloud IAM privilege e
 
 ## Schema Version
 
-Current version: `1.8.1`
+Current version: `1.9.0`
 
 ### Version History
+
+#### Version 1.9.0 (2026-11-25)
+- Added the optional per-permission `resourceType` field to `permissions.required[]` and `permissions.additional[]`: a single lowercase token naming the type of resource the permission is held on, validated against the canonical per-cloud token set in [`data/resource-types.yaml`](data/resource-types.yaml). The GCP token set mirrors the node-type registry used by graph/attack-path tooling (e.g. gcpwn's OpenGraph), so a path's per-permission scoping round-trips with those tools. The field is optional and AWS/Azure tokens are placeholders until those clouds adopt it
 
 #### Version 1.8.1 (2026-11-10)
 - `permissions.additional` also holds lab-required permissions that only read back an exfiltrated credential through a cloud channel (e.g. `logging.logEntries.list` to read a token printed to Cloud Run logs), since an out-of-band exfiltration needs none of them
@@ -111,7 +114,7 @@ Human-readable name using the cloud's exact IAM permission syntax.
 - GCP (`service.resource.verb`): `iam.serviceAccounts.getAccessToken`, `iam.serviceAccounts.actAs + cloudfunctions.functions.create + run.routes.invoke`, `iam.serviceAccounts.actAs + cloudfunctions.functions.update + run.routes.invoke`
 - On GCP, `iam.serviceAccounts.actAs` is part of the name for both creating and updating a resource that runs as a service account, because GCP checks it in both cases (unlike AWS `lambda-003`, `lambda:UpdateFunctionCode`, which needs no `iam:PassRole`)
 - Use ` + ` (with spaces) to separate multiple permissions
-- List the permissions that define the technique. Leave out plumbing the API requires on every call of that kind (e.g. GCP `*.operations.get` to poll a long-running operation, `cloudfunctions.functions.sourceCodeSet` to upload source); those still belong in `permissions.required`
+- List the permissions that define the technique. Leave out plumbing the API requires on every call of that kind (e.g. GCP `*.operations.get` to poll a long-running operation); those still belong in `permissions.required`. Permissions the attacker can bypass entirely with an alternative approach go in `additional` even if the common path uses them (e.g. `cloudfunctions.functions.sourceCodeSet` for `generateUploadUrl` staging — the attacker can host source in an external bucket and supply `sourceArchiveUrl`/`storageSource` directly, skipping the upload step)
 
 #### `category` (enum)
 The type of privilege escalation.
@@ -123,11 +126,13 @@ Allowed values:
 - `credential-access` - Access to hardcoded credentials, not through IAM
 - `existing-passrole` - Modify resources to gain elevated access
 
-The categories apply to every cloud. For GCP:
-- `iam.serviceAccounts.actAs` + creating a resource that runs as the service account (Cloud Functions, Cloud Run, Compute Engine) → `new-passrole`
-- Modifying an existing resource that already runs as a service account (e.g. `cloudfunctions.functions.update`) → `existing-passrole`, like AWS `lambda-003`, even though GCP still checks `actAs` on the update
+The categories apply to every cloud. For GCP, use `new-actas`/`existing-actas` (not `new-passrole`/`existing-passrole`) for actAs paths — `iam.serviceAccounts.actAs` is GCP's analog of AWS `iam:PassRole` but it is a distinct mechanism with its own name:
+- `iam.serviceAccounts.actAs` + creating a resource that runs as the service account (Cloud Functions, Cloud Run, Compute Engine, Cloud Build, Cloud Scheduler) → `new-actas`
+- Modifying an existing resource that already runs as a service account (e.g. `cloudfunctions.functions.update`, `run.services.update`) → `existing-actas`, even though GCP re-checks `actAs` on the update
 - Minting credentials for another service account (`iam.serviceAccounts.getAccessToken`, `signJwt`, `signBlob`, `iam.serviceAccountKeys.create`) → `principal-access`
 - Changing your own access (`resourcemanager.projects.setIamPolicy`, `iam.roles.update` on a role you hold) → `self-escalation`
+
+For AWS, use `new-passrole` / `existing-passrole` for `iam:PassRole` paths.
 
 #### `services` (array of strings)
 List of all services involved in the escalation path, as permission prefixes: `iam`, `ec2` for AWS; `iam`, `cloudfunctions`, `run` for GCP. Include every prefix that appears in `permissions.required` (a GCP Cloud Functions 2nd gen path lists `run` because invoking the function needs `run.routes.invoke`).
@@ -153,9 +158,10 @@ This matches pathfinding-labs: a lab's `scenario.yaml` `permissions.required` ma
 
 Each permission object contains:
 - `permission` (string, required): The IAM permission (e.g., `iam:CreatePolicyVersion`)
+- `resourceType` (string, optional): A single lowercase token naming the type of resource this permission is held on — the resource that `resourceConstraints` describes in prose. It must be one of the canonical per-cloud tokens listed in [`data/resource-types.yaml`](data/resource-types.yaml); the validator rejects any token not in that file's set for the path's cloud. Each permission in a combination path carries its own `resourceType` (e.g. `iam.serviceAccounts.actAs` → `service-account`, `run.services.create` → `project`), so `actAs`/`PassRole` is not special-cased. The GCP token set mirrors the node-type registry used by graph and attack-path tooling (e.g. gcpwn's OpenGraph `RESOURCE_TOKEN_TO_NODE_TYPE`), so a path's per-permission scoping round-trips with those tools without translation. Omit the field when no canonical token applies (AWS and Azure tokens are placeholders until those clouds adopt it).
 - `resourceConstraints` (string, optional): Any resource-level constraints or requirements
 
-Example:
+Example (AWS — `resourceType` omitted):
 ```yaml
 permissions:
   required:
@@ -168,6 +174,22 @@ permissions:
       resourceConstraints: "Helpful for discovering available roles to pass"
     - permission: "iam:GetRole"
       resourceConstraints: "Useful for viewing role trust policies and permissions"
+```
+
+Example (GCP — each permission scoped with `resourceType`):
+```yaml
+permissions:
+  required:
+    - permission: "iam.serviceAccounts.actAs"
+      resourceType: service-account
+      resourceConstraints: "Must be granted on the privileged runtime service account the new resource will run as"
+    - permission: "run.services.create"
+      resourceType: project
+      resourceConstraints: "Must be granted at the project level for the deployment location"
+  additional:
+    - permission: "run.operations.get"
+      resourceType: project
+      resourceConstraints: "Only needed by clients that wait on the long-running create operation; not required via the raw REST API with startup-thread exfil"
 ```
 
 #### `description` (string)
