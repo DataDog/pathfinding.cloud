@@ -8,9 +8,6 @@ permissions:
     - permission: iam.roles.update
       resourceType: project
       resourceConstraints: Granted on a PROJECT custom role (`projects/{project}/roles/{role_id}`) that the attacker's principal is also bound to, letting it edit the role it holds. This is one of two alternative scopes for this technique -- use this entry when the editable custom role is project-scoped (adding `resourcemanager.projects.setIamPolicy` then yields project owner)
-    - permission: iam.roles.update
-      resourceType: org
-      resourceConstraints: Alternatively granted on an ORGANIZATION custom role (`organizations/{org_id}/roles/{role_id}`) the principal is bound to -- the identical technique at organization scope, edited via `organizations.roles.patch`. Only ONE of the two `iam.roles.update` scopes is needed, whichever level the principal's custom-role binding is at; the org-scoped variant is higher impact because adding `resourcemanager.organizations.setIamPolicy` and self-binding `roles/organizationAdmin` yields organization-wide administrator
   additional:
     - permission: iam.roles.get
       resourceConstraints: "Required only by `gcloud iam roles update --add-permissions`, which reads the role's current `includedPermissions` before writing the appended list; not needed via the raw `roles.patch` REST API, which replaces `includedPermissions` wholesale"
@@ -143,6 +140,7 @@ detectionTools:
 relatedPaths:
   - gcp-iam-001
   - gcp-iam-002
+  - gcp-iam-004
 learningEnvironments:
   pathfinding-labs:
     type: open-source
@@ -168,12 +166,6 @@ attackVisualization:
       type: outcome
       description: |
         The project-scoped variant. The starting service account manufactured `resourcemanager.projects.setIamPolicy` by editing its own project custom role, then used it to self-bind `roles/owner` on the project -- full project administrator access, including `secretmanager.versions.access` (unlike `roles/editor`). The entire escalation is performed by a single principal with no lateral movement.
-
-    - id: org_admin
-      label: Organization Administrator
-      type: outcome
-      description: |
-        The organization-scoped variant (higher impact). When the editable custom role is defined at the organization (`organizations/{org}/roles/...`), the starting service account manufactures `resourcemanager.organizations.setIamPolicy` the same way, then self-binds `roles/organizationAdmin` at the org. This grants organization-wide administrator, cascading to every folder and project under the org. Only one of the two outcomes is reached per attack, determined by the scope of the custom role the principal holds.
 
   edges:
     - from: start
@@ -214,19 +206,3 @@ attackVisualization:
 
         After IAM propagation, the SA has full project administrator access. `roles/owner` includes `secretmanager.versions.access`, so no additional grant is needed to read Secret Manager payloads.
 
-    - from: start
-      to: org_admin
-      label: resourcemanager.organizations.setIamPolicy
-      branch: B
-      condition: org_scoped_role
-      description: |
-        Organization-scoped variant (reached instead of the project branch when the editable custom role is defined at the org). The starting service account manufactured `resourcemanager.organizations.setIamPolicy` by editing its org custom role, then uses it to self-bind an org-level admin role.
-
-        Command:
-        ```bash
-        gcloud organizations add-iam-policy-binding ORG_ID \
-          --member=serviceAccount:ATTACKER_SA@PROJECT_ID.iam.gserviceaccount.com \
-          --role=roles/organizationAdmin
-        ```
-
-        After IAM propagation, the SA holds organization-wide administrator access, which cascades by inheritance to every folder and project under the organization.

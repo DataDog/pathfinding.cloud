@@ -114,7 +114,7 @@ Human-readable name using the cloud's exact IAM permission syntax.
 - GCP (`service.resource.verb`): `iam.serviceAccounts.getAccessToken`, `iam.serviceAccounts.actAs + cloudfunctions.functions.create + run.routes.invoke`, `iam.serviceAccounts.actAs + cloudfunctions.functions.update + run.routes.invoke`
 - On GCP, `iam.serviceAccounts.actAs` is part of the name for both creating and updating a resource that runs as a service account, because GCP checks it in both cases (unlike AWS `lambda-003`, `lambda:UpdateFunctionCode`, which needs no `iam:PassRole`)
 - Use ` + ` (with spaces) to separate multiple permissions
-- List the permissions that define the technique. Leave out plumbing the API requires on every call of that kind (e.g. GCP `*.operations.get` to poll a long-running operation, `cloudfunctions.functions.sourceCodeSet` to upload source); those still belong in `permissions.required`
+- List the permissions that define the technique. Leave out plumbing the API requires on every call of that kind (e.g. GCP `*.operations.get` to poll a long-running operation); those still belong in `permissions.required`. Permissions the attacker can bypass entirely with an alternative approach go in `additional` even if the common path uses them (e.g. `cloudfunctions.functions.sourceCodeSet` for `generateUploadUrl` staging — the attacker can host source in an external bucket and supply `sourceArchiveUrl`/`storageSource` directly, skipping the upload step)
 
 #### `category` (enum)
 The type of privilege escalation.
@@ -126,11 +126,13 @@ Allowed values:
 - `credential-access` - Access to hardcoded credentials, not through IAM
 - `existing-passrole` - Modify resources to gain elevated access
 
-The categories apply to every cloud. For GCP:
-- `iam.serviceAccounts.actAs` + creating a resource that runs as the service account (Cloud Functions, Cloud Run, Compute Engine) → `new-passrole`
-- Modifying an existing resource that already runs as a service account (e.g. `cloudfunctions.functions.update`) → `existing-passrole`, like AWS `lambda-003`, even though GCP still checks `actAs` on the update
+The categories apply to every cloud. For GCP, use `new-actas`/`existing-actas` (not `new-passrole`/`existing-passrole`) for actAs paths — `iam.serviceAccounts.actAs` is GCP's analog of AWS `iam:PassRole` but it is a distinct mechanism with its own name:
+- `iam.serviceAccounts.actAs` + creating a resource that runs as the service account (Cloud Functions, Cloud Run, Compute Engine, Cloud Build, Cloud Scheduler) → `new-actas`
+- Modifying an existing resource that already runs as a service account (e.g. `cloudfunctions.functions.update`, `run.services.update`) → `existing-actas`, even though GCP re-checks `actAs` on the update
 - Minting credentials for another service account (`iam.serviceAccounts.getAccessToken`, `signJwt`, `signBlob`, `iam.serviceAccountKeys.create`) → `principal-access`
 - Changing your own access (`resourcemanager.projects.setIamPolicy`, `iam.roles.update` on a role you hold) → `self-escalation`
+
+For AWS, use `new-passrole` / `existing-passrole` for `iam:PassRole` paths.
 
 #### `services` (array of strings)
 List of all services involved in the escalation path, as permission prefixes: `iam`, `ec2` for AWS; `iam`, `cloudfunctions`, `run` for GCP. Include every prefix that appears in `permissions.required` (a GCP Cloud Functions 2nd gen path lists `run` because invoking the function needs `run.routes.invoke`).
