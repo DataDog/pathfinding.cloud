@@ -29,7 +29,6 @@ Current version: `1.8.1`
 - Added `onlineEndpoint` optional string field to **lab data**: the API Gateway URL that the in-browser terminal POSTs commands to (fronts the Lambda backend)
 - These are lab-level fields, not path YAML fields — they live in the pathfinding-labs scenario configuration and flow through `generate-json.py` into `labs.json`
 - The game map "Play Online" button reads both fields; labs missing `supportsOnlineMode: true` fall back to the "Coming Soon" UI automatically
-- See also: `PLAY_ONLINE_GLOBALLY_ENABLED` constant in `docs/js/map-game.js` (global kill-switch, currently `false`)
 
 #### Version 1.6.0 (2025-01-15)
 - **Breaking change**: `parent` field changed from string to nested object

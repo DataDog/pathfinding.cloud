@@ -26,64 +26,31 @@ function getLabCloudCopy(lab) {
 }
 
 // ---- Play Online: live labs through pathfinding-backend and Cybr ----
-// Online play for everyone. Flip to true to launch it. While false, labs show
-// the "Coming Soon" tease, except where PLAY_ONLINE_ENABLED turns it on below.
-// At launch, flip this AND ACCOUNTS_GLOBALLY_ENABLED in pf-account.js in the
-// same PR, bump the ?v= on the scripts, regenerate the lab stubs, and remove
-// the preview code from both files.
-const PLAY_ONLINE_GLOBALLY_ENABLED = false;
-
-// Before launch, ?play_online=1 on any page that loads this script (or
-// pf-account.js) turns online play AND the account features (sign-in, the
-// leaderboard, profiles, and the copy marked .pf-preview-feature) on in this
-// browser only, remembered in localStorage under pf_play_online_preview, so
-// the real site can be tested end to end; ?play_online=0 turns it all off
-// again, and it also beats localhost, so the pre-launch dark state can be
-// checked locally. Nothing links to it. Once PLAY_ONLINE_GLOBALLY_ENABLED and
-// ACCOUNTS_GLOBALLY_ENABLED are true it has no effect and can be removed.
-// pf-account.js computes the same flag from the same storage key, so keep the
-// two blocks in sync.
-const PLAY_ONLINE_ENABLED = (function () {
-    if (PLAY_ONLINE_GLOBALLY_ENABLED) return true;
-    const storageKey = 'pf_play_online_preview';
-    let requested = null;
-    try { requested = new URLSearchParams(window.location.search).get('play_online'); } catch (_) { /* no query string */ }
-    try {
-        if (requested === '1') { window.localStorage.setItem(storageKey, '1'); return true; }
-        if (requested === '0') { window.localStorage.removeItem(storageKey); return false; }
-    } catch (_) { /* storage blocked; fall through to the hostname check */ }
-    if (['localhost', '127.0.0.1'].includes(window.location.hostname)) return true;
-    try { return window.localStorage.getItem(storageKey) === '1'; } catch (_) { return false; }
-})();
-
 // True when this lab can be played live in the browser right now. Online labs
 // get "online-first" defaults: the page opens in Game Mode (labs.js), the
 // arcade splash, setup panel and idle hint arrow are skipped, and the terminal
 // panel opens on load (idle until the learner starts the lab).
 function isOnlineLab(lab) {
-    return PLAY_ONLINE_ENABLED && !!lab?.supportsOnlineMode && !!window.pfAccount;
+    return !!lab?.supportsOnlineMode && !!window.pfAccount;
 }
 
 // Schema-only check that does not require window.pfAccount. Use this at
 // initMapGame time (pfAccount may not be loaded yet) to set game-state defaults
 // that depend on the lab supporting online play, independent of auth state.
 function isOnlineLabBySchema(lab) {
-    return PLAY_ONLINE_ENABLED && !!lab?.supportsOnlineMode;
+    return !!lab?.supportsOnlineMode;
 }
 
 // Sets lab.supportsOnlineMode on each lab from the backend's live list, so
 // Play Online, the catalog badges and the Online Play filter all follow what
-// Cybr can actually run. Where online play is off (see PLAY_ONLINE_ENABLED), no lab is marked
-// online, so nothing advertises a button that would show "Coming Soon".
+// Cybr can actually run.
 async function markOnlineLabs(labs) {
     let online = new Set();
-    if (PLAY_ONLINE_ENABLED) {
-        // pf-account.js is deferred; it is defined by DOMContentLoaded.
-        if (!window.pfAccount && document.readyState === 'loading') {
-            await new Promise((resolve) => document.addEventListener('DOMContentLoaded', resolve, { once: true }));
-        }
-        if (window.pfAccount) online = await window.pfAccount.onlineLabSlugs();
+    // pf-account.js is deferred; it is defined by DOMContentLoaded.
+    if (!window.pfAccount && document.readyState === 'loading') {
+        await new Promise((resolve) => document.addEventListener('DOMContentLoaded', resolve, { once: true }));
     }
+    if (window.pfAccount) online = await window.pfAccount.onlineLabSlugs();
     for (const lab of labs) lab.supportsOnlineMode = online.has(lab.slug);
     return labs;
 }
