@@ -1827,10 +1827,27 @@ function switchDetailMode(mode, lab) {
 function renderLabMarkdown(text) {
     if (!text) return '';
 
+    // Stash self-hosted commands from paired environment examples before Markdown transforms.
+    const customBlocks = [];
+    const stashCustomBlock = (block) => {
+        const placeholder = `\x00CUSTOMBLOCK${customBlocks.length}\x00`;
+        customBlocks.push(block);
+        return placeholder;
+    };
+    // Environment-specific blocks and paired commands belong to Game Mode only.
+    // The single-page guide stays self-hosted and does not expose online caveats.
+    text = text.replace(/^\*\*Variant [ABC][^\n]*\n+/gm, '');
+    text = text.replace(/^> \[!(ONLINE|SELF-HOSTED)\][ \t]*\n((?:> ?[^\n]*(?:\n|$))*)/gm, '');
+
+    const variantRegex = /^\*\*(Self-hosted \(default\)|Online labs):\*\*\s*\n+```(?:\w+)?\n([\s\S]*?)```\s*\n+\*\*(Self-hosted \(default\)|Online labs):\*\*\s*\n+```(?:\w+)?\n([\s\S]*?)```/gm;
+    text = text.replace(variantRegex, (match, firstLabel, firstCode, secondLabel, secondCode) => {
+        const selfHostedCode = firstLabel.startsWith('Self-hosted') ? firstCode : secondLabel.startsWith('Self-hosted') ? secondCode : null;
+        return selfHostedCode === null ? match : stashCustomBlock(`<pre><code>${escapeHtml(selfHostedCode.trim())}</code></pre>`);
+    });
+
     let html = escapeHtml(text);
 
-    // Convert ```language\ncode\n``` to <pre><code>code</code></pre>
-    // Stash code blocks to protect their contents from further transformations
+    // Convert fenced code blocks and stash them to protect contents from later transforms.
     const codeBlocks = [];
     html = html.replace(/```(\w+)?\n([\s\S]*?)```/g, function(match, lang, code) {
         const placeholder = `\x00CODEBLOCK${codeBlocks.length}\x00`;
@@ -1885,9 +1902,16 @@ function renderLabMarkdown(text) {
     // Clean up empty paragraphs
     html = html.replace(/<p>\s*<\/p>/g, '');
 
-    // Restore stashed code blocks
+    // Restore stashed code blocks and self-hosted commands.
     codeBlocks.forEach((block, i) => {
-        html = html.replace(`\x00CODEBLOCK${i}\x00`, block);
+        const token = `\x00CODEBLOCK${i}\x00`;
+        html = html.replace(new RegExp(`<p>\\s*${token}\\s*<\\/p>`, 'g'), token);
+        html = html.replace(token, block);
+    });
+    customBlocks.forEach((block, i) => {
+        const token = `\x00CUSTOMBLOCK${i}\x00`;
+        html = html.replace(new RegExp(`<p>\\s*${token}\\s*<\\/p>`, 'g'), token);
+        html = html.replace(token, block);
     });
 
     return html;
@@ -2642,7 +2666,6 @@ function renderLabDetailContentGuidedV2(lab, container) {
             <div class="lab-gv2-toc">${tocHtml}</div>
             <div class="lab-gv2-main">${mainHtml}</div>
         </div>`;
-
     setupTabListeners();
     setupDemoTranscriptSections();
     setupGuidedV2ScrollSpy(gv2Id);

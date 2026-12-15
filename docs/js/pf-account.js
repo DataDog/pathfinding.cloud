@@ -55,16 +55,30 @@
         return mePromise;
     }
 
-    // Which labs can be played online right now, as a Set of lab slugs. The
-    // backend derives it from Cybr's catalog (labs with a browser terminal), so
-    // labs appear as Cybr enables them. Fetched once per page; an unreachable
-    // API means no lab is shown as online.
-    let onlineLabSlugsPromise = null;
+    // Online catalog: playable lab slugs plus image-alias URIs for Game Mode.
+    // The backend derives availability from Cybr's browser-terminal catalog.
+    // Fetched once per page; an unreachable API means no lab is shown as online.
+    let onlineLabCatalogPromise = null;
+    function onlineLabCatalog() {
+        onlineLabCatalogPromise ??= api('GET', '/labs/online')
+            .then((result) => {
+                const labs = Array.isArray(result && result.labs) ? result.labs : [];
+                const imageUris = {};
+                if (result?.imageUris && typeof result.imageUris === 'object' && !Array.isArray(result.imageUris)) {
+                    Object.entries(result.imageUris).forEach(([alias, uri]) => {
+                        if (typeof uri === 'string' && uri) imageUris[alias] = uri;
+                    });
+                }
+                return { labs, imageUris };
+            })
+            .catch(() => ({ labs: [], imageUris: {} }));
+        return onlineLabCatalogPromise;
+    }
     function onlineLabSlugs() {
-        onlineLabSlugsPromise ??= api('GET', '/labs/online')
-            .then((result) => new Set(Array.isArray(result && result.labs) ? result.labs : []))
-            .catch(() => new Set());
-        return onlineLabSlugsPromise;
+        return onlineLabCatalog().then((catalog) => new Set(catalog.labs));
+    }
+    function onlineLabImageUris() {
+        return onlineLabCatalog().then((catalog) => catalog.imageUris);
     }
 
     // Reports commands typed in a live lab's terminal (never its output) for
@@ -458,6 +472,7 @@
         signInAvailable,
         ensureGuestSession,
         onlineLabSlugs,
+        onlineLabImageUris,
         sendTerminalCommands,
         deleteAccount,
         openUsernameModal,
