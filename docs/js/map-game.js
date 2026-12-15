@@ -51,9 +51,12 @@ async function markOnlineLabs(labs) {
         await new Promise((resolve) => document.addEventListener('DOMContentLoaded', resolve, { once: true }));
     }
     if (window.pfAccount) {
+        const imageUrisPromise = typeof window.pfAccount.onlineLabImageUris === 'function'
+            ? window.pfAccount.onlineLabImageUris()
+            : Promise.resolve({});
         const [slugs, imageUris] = await Promise.all([
             window.pfAccount.onlineLabSlugs(),
-            window.pfAccount.onlineLabImageUris(),
+            imageUrisPromise,
         ]);
         online = slugs;
         _onlineLabImageUris = imageUris;
