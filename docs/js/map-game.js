@@ -8869,11 +8869,12 @@ function renderIdleBanner(state) {
     term.reset();
     term.write(HIDE_CURSOR);
     term.writeln('\x1b[2mThis lab runs in a private, temporary AWS environment.\x1b[0m');
-    term.writeln('\x1b[2mOnline labs have guardrails that protect the hosted accounts. Type \x1b[0m\x1b[1mrestrictions\x1b[0m\x1b[2m for details.\x1b[0m');
+    term.writeln('\x1b[2mOnline labs have guardrails that protect the hosted accounts. Click \x1b[0m\x1b[1mLab Restrictions\x1b[0m\x1b[2m above for details.\x1b[0m');
     term.writeln('');
-    term.writeln('\x1b[2mType \x1b[0m\x1b[1mstart\x1b[0m\x1b[2m to launch it.\x1b[0m');
-    term.writeln('\x1b[2mType \x1b[0m\x1b[1mvalues\x1b[0m\x1b[2m to see details about the lab including account ARNs and resource names.\x1b[0m');
+    term.writeln('\x1b[2mOnce the lab starts, click \x1b[0m\x1b[1m"Lab Values"\x1b[0m\x1b[2m to see details about the lab including account ARNs and resource names.\x1b[0m');
     term.writeln(`\x1b[2mTools pre-installed: \x1b[0m\x1b[1m${LIVE_LAB_TOOLS.map(tool => tool.name).join(', ')}\x1b[0m`);
+    term.writeln('');
+    term.writeln('\x1b[2mType \x1b[0m\x1b[1mstart\x1b[0m\x1b[2m to launch the lab.\x1b[0m');
     term.writeln('');
     term.write('\x1b[2m$ \x1b[0m');
     term.options.disableStdin = false;
