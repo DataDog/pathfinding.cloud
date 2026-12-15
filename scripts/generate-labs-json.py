@@ -228,6 +228,101 @@ def parse_lab_modifications(readme_text):
     return modifications
 
 
+def parse_lab_restrictions(readme_text):
+    """Parse the Lab Restrictions nested bullet list from README metadata.
+
+    Recognises the pattern (mirror of Lab Modifications):
+      * **Lab Restrictions:**
+        - Online — no-container-egress: containers have no outbound internet;
+          substitute `amazon/aws-cli:latest` with `LAB_IMAGE`; the image includes the AWS CLI
+
+    Each nested bullet is parsed into the structured shape the frontend consumes:
+      {"environment": "online" | "self-hosted",
+       "id": "no-container-egress",
+       "message": "containers have no outbound internet ...",
+       "substitutions": [{"find": "amazon/aws-cli:latest", "withVariable": "LAB_IMAGE"}],
+       "note": "the image includes the AWS CLI"}
+
+    Bullet grammar: `- {Environment} — {restriction-id}: {message}[; ...][; substitute `X` with `Y`][; image alias: `NAME`][; note]`
+    Segments after the first colon are split on ';'. Segments matching the
+    substitution pattern are lifted into `substitutions`; segments matching
+    "image alias: `NAME`" are lifted into `imageAlias` (the site maps the alias
+    to the hosted registry URI — never recorded in labs content); the first
+    remaining segment becomes `message`, the rest are joined into `note`.
+    Substitution ids are a shared vocabulary across labs (no-container-egress,
+    lambda-isolated-vpc, lambda-slow-activation, no-instance-egress, ...) so the
+    frontend can badge them consistently.
+    """
+    restrictions = []
+    lines = readme_text.split("\n")
+    in_restrictions = False
+
+    for line in lines:
+        if re.match(r"^\*?\s*\*\*Lab Restrictions:\*\*\s*$", line):
+            in_restrictions = True
+            continue
+
+        if in_restrictions:
+            nested_match = re.match(r"^\s{2,}[*\-]\s+(.+)$", line)
+            if nested_match:
+                restrictions.append(nested_match.group(1).strip())
+            elif line.strip():
+                break
+
+    parsed = []
+    for raw in restrictions:
+        # Split header ("Online — no-container-egress") from body at the first colon
+        if ":" not in raw:
+            continue
+        header, body = raw.split(":", 1)
+        if " — " not in header:
+            continue
+        environment, restriction_id = [part.strip() for part in header.split(" — ", 1)]
+
+        # Lift substitution and image-alias clauses into structured data,
+        # keep the rest as prose
+        substitutions = []
+        image_alias = None
+        sub_re = re.compile(
+            r"substitute\s+`([^`]+)`\s+with\s+`([^`]+)`",
+            re.IGNORECASE,
+        )
+        alias_re = re.compile(r"image\s+alias:\s*`?([a-z0-9][a-z0-9-]*)`?", re.IGNORECASE)
+        segments = [seg.strip() for seg in body.split(";") if seg.strip()]
+        prose_segments = []
+        for seg in segments:
+            sub_match = sub_re.fullmatch(seg)
+            if sub_match:
+                substitutions.append({
+                    "find": sub_match.group(1),
+                    "withVariable": sub_match.group(2),
+                })
+                continue
+            alias_match = alias_re.fullmatch(seg)
+            if alias_match:
+                # Named image (e.g. `awscli`) in the hosted environment's private
+                # registry; the labs repo records WHICH image, the site maps the
+                # alias to the registry URI (never hardcoded here).
+                image_alias = alias_match.group(1)
+                continue
+            prose_segments.append(seg)
+
+        entry = {
+            "environment": environment.lower(),
+            "id": restriction_id,
+            "message": prose_segments[0] if prose_segments else "",
+        }
+        if substitutions:
+            entry["substitutions"] = substitutions
+        if image_alias is not None:
+            entry["imageAlias"] = image_alias
+        if len(prose_segments) > 1:
+            entry["note"] = "; ".join(prose_segments[1:])
+        parsed.append(entry)
+
+    return parsed
+
+
 def parse_cspm_expected_finding(raw):
     """Parse CSPM Expected Finding metadata into a structured object.
 
@@ -1054,6 +1149,11 @@ def transform_readme(readme_text, module_path, readme_dir=None):
     if modifications:
         result["modifications"] = modifications
 
+    # Lab Restrictions: optional structured per-environment notes (image not
+    # pullable online, VPC-config required, ...) with substitution rules the
+    # frontend applies when the lab is played online.
+    lab_restrictions = parse_lab_restrictions(readme_text)
+
     # Parse permissions: v3+ reads from markdown section, v1/v2 from metadata.
     # Both produce {"principals": [{name, required, helpful}, ...]} so the
     # frontend always reads permissions.principals[0] for the starting principal.
@@ -1126,6 +1226,44 @@ def transform_readme(readme_text, module_path, readme_dir=None):
             if "readme" not in result:
                 result["readme"] = {}
             result["readme"]["solution"] = solution
+
+    # Lab restrictions: derive step anchors and emit after the attack map is
+    # available. Each restriction with substitutions gets `attackMapEdge:
+    # "<from>-><to>"` pointing at the edge whose command carries the
+    # substitution's `find` literal — the same edge where the site's Game
+    # Mode applies the substitution. Derived (never authored) so literal
+    # drift between attack_map.yaml, solution.md and the restriction cannot
+    # ship silently: zero or multiple matching edges omit the anchor and
+    # warn at generation time.
+    if lab_restrictions:
+        restriction_edges = (result.get("attackMap") or {}).get("edges") or []
+        for restriction in lab_restrictions:
+            finds = [s["find"] for s in restriction.get("substitutions", [])]
+            if not finds or not restriction_edges:
+                continue
+            matched = []
+            for edge in restriction_edges:
+                commands = " ".join(
+                    c.get("command", "") for c in edge.get("commands", [])
+                )
+                if any(f in commands for f in finds):
+                    matched.append(edge)
+            if len(matched) == 1:
+                restriction["attackMapEdge"] = (
+                    f"{matched[0].get('from')}->{matched[0].get('to')}"
+                )
+            elif not matched:
+                print(
+                    f"  WARNING: lab restriction '{restriction.get('id')}' has no "
+                    "attack-map edge whose command contains its substitution "
+                    "literal — attackMapEdge anchor omitted"
+                )
+            else:
+                print(
+                    f"  WARNING: lab restriction '{restriction.get('id')}' matches "
+                    "multiple attack-map edges — attackMapEdge anchor omitted"
+                )
+        result["labRestrictions"] = lab_restrictions
 
     result["hasAttackMap"] = "attackMap" in result
 

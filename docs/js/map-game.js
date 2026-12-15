@@ -50,7 +50,14 @@ async function markOnlineLabs(labs) {
     if (!window.pfAccount && document.readyState === 'loading') {
         await new Promise((resolve) => document.addEventListener('DOMContentLoaded', resolve, { once: true }));
     }
-    if (window.pfAccount) online = await window.pfAccount.onlineLabSlugs();
+    if (window.pfAccount) {
+        const [slugs, imageUris] = await Promise.all([
+            window.pfAccount.onlineLabSlugs(),
+            window.pfAccount.onlineLabImageUris(),
+        ]);
+        online = slugs;
+        _onlineLabImageUris = imageUris;
+    }
     for (const lab of labs) lab.supportsOnlineMode = online.has(lab.slug);
     return labs;
 }
@@ -69,6 +76,7 @@ async function markOnlineLabs(labs) {
 // ---- Labs index / detail / transcript cache (shared across all game instances) ----
 let _gameLabsIndexCache = null;
 let _gameLabDetailCache = {};
+let _onlineLabImageUris = {};
 let _gameTranscriptCache = {};
 
 async function fetchLabsIndex() {
@@ -2696,6 +2704,80 @@ function renderGamePanelCompanion(panelEl, state) {
     panelEl.innerHTML = html;
 }
 
+// Image aliases come from lab metadata; their public image URIs are provided
+// alongside the playable-lab list by the backend's cached /labs/online response.
+function isOnlineLabImageRestriction(restriction) {
+    return restriction?.environment === 'online'
+        && (restriction.imageAlias || (restriction.substitutions || []).some(item => item.withVariable === 'LAB_IMAGE'));
+}
+
+function getOnlineLabRestrictionForCommand(state, command) {
+    if (!state.online || !command) return null;
+    return (state.lab?.labRestrictions || []).find(restriction =>
+        isOnlineLabImageRestriction(restriction)
+        && (restriction.substitutions || []).some(item => item.find && command.includes(item.find))
+    ) || null;
+}
+
+function getOnlineLabRestrictionForEdge(state, edge) {
+    if (!state.online || !edge?.attackMapEdgeKeys?.length) return null;
+    return (state.lab?.labRestrictions || []).find(restriction =>
+        isOnlineLabImageRestriction(restriction)
+        && restriction.attackMapEdge
+        && edge.attackMapEdgeKeys.includes(restriction.attackMapEdge)
+    ) || null;
+}
+
+function resolveOnlineLabImage(state, restriction) {
+    const runtimeImage = state._liveLab?.outputs?.find(row =>
+        row && row.key === 'lab_image' && typeof row.value === 'string' && row.value
+        && !row.secret && !row.sensitive
+    )?.value;
+    if (runtimeImage) return { uri: runtimeImage, source: 'runtime' };
+    const uri = _onlineLabImageUris[restriction?.imageAlias];
+    return uri ? { uri, source: 'catalog' } : null;
+}
+
+function getOnlineLabCommandDisplay(state, command) {
+    const restriction = getOnlineLabRestrictionForCommand(state, command);
+    if (!restriction) return { restriction: null, uri: null, command };
+    const substitution = (restriction.substitutions || []).find(item => item.find && command.includes(item.find));
+    const image = resolveOnlineLabImage(state, restriction);
+    return {
+        restriction,
+        uri: image?.uri || null,
+        source: image?.source || null,
+        command: image?.uri && substitution ? command.split(substitution.find).join(image.uri) : command,
+    };
+}
+
+function renderOnlineLabRestrictionNotice(state, restriction) {
+    if (!restriction) return '';
+    const image = resolveOnlineLabImage(state, restriction);
+    const imageNote = image?.uri
+        ? `<p>Use this private ECR image as the container image: <code class="mg-online-image-uri">${escapeHtmlGame(image.uri)}</code></p>`
+        : `<p>Start the lab, then open <strong>Lab Values</strong> and use the <code>LAB_IMAGE</code> value as the container image.</p>`;
+    const message = restriction.message || 'Public container registries are unreachable from this hosted lab.';
+    const note = restriction.note || 'The private image already includes the AWS CLI.';
+    const capitalizedNote = note.charAt(0).toUpperCase() + note.slice(1);
+    const sourceNote = image?.source === 'runtime' ? 'Resolved from this lab session.' : '';
+    return `<aside class="mg-online-command-guidance"><div class="mg-online-command-guidance-title">Important for online labs</div><p>${escapeHtmlGame(message)}. ${escapeHtmlGame(capitalizedNote)}</p>${imageNote}${sourceNote ? `<p class="mg-muted">${sourceNote}</p>` : ''}</aside>`;
+}
+
+function renderOnlineLabCommandNotice(state, command) {
+    const { restriction } = getOnlineLabCommandDisplay(state, command);
+    return renderOnlineLabRestrictionNotice(state, restriction);
+}
+
+function renderOnlineLabEdgeNotice(state, edge) {
+    const anchoredRestriction = getOnlineLabRestrictionForEdge(state, edge);
+    if (anchoredRestriction) return renderOnlineLabRestrictionNotice(state, anchoredRestriction);
+
+    // Backward compatibility for generated lab details without an explicit edge anchor.
+    const affectedCommand = (edge.commands || []).find(cmd => getOnlineLabRestrictionForCommand(state, cmd.command));
+    return affectedCommand ? renderOnlineLabCommandNotice(state, affectedCommand.command) : '';
+}
+
 // Render edge detail (shown when a path/line between islands is clicked)
 function renderGamePanelEdge(panelEl, state) {
     const edgeIdx = state.selectedEdge;
@@ -2744,6 +2826,7 @@ function renderGamePanelEdge(panelEl, state) {
             <p class="mg-panel-body">${markdownToSimpleHtml(edge.description || 'This step happens automatically -- no attacker action required.')}</p>
             <p class="mg-panel-body mg-muted" style="margin-top:8px;">This is an automatic step. The attacker does not need to take any action here. Click <strong>Next</strong> to continue.</p>
         </div>`;
+        html += renderOnlineLabEdgeNotice(state, edge);
 
         // Show verification commands if any, but collapsed
         const commands = edge.commands || [];
@@ -2756,7 +2839,10 @@ function renderGamePanelEdge(panelEl, state) {
             html += `<div class="mg-commands-content" style="display:${isOpen ? 'block' : 'none'};">`;
             for (const cmd of commands) {
                 if (cmd.description) html += `<p class="mg-cmd-desc">${escapeHtmlGame(cmd.description)}</p>`;
-                if (cmd.command) html += `<pre class="mg-cmd-block"><code>${escapeHtmlGame(cmd.command)}</code></pre>`;
+                if (cmd.command) {
+                    const display = getOnlineLabCommandDisplay(state, cmd.command);
+                    html += `<pre class="mg-cmd-block"><code>${escapeHtmlGame(display.command)}</code></pre>`;
+                }
             }
             html += `</div></div>`;
         }
@@ -2775,6 +2861,7 @@ function renderGamePanelEdge(panelEl, state) {
             <p class="mg-panel-body">${markdownToSimpleHtml(edge.description)}</p>
         </div>`;
     }
+    html += renderOnlineLabEdgeNotice(state, edge);
 
     // Pathfinding.cloud cross-link
     const pathId = state.lab?.pathfindingCloudId;
@@ -2786,10 +2873,14 @@ function renderGamePanelEdge(panelEl, state) {
         </div>`;
     }
 
-    // Progressive hints
+    // Progressive hints and the reveal tip are shown whenever there is anything to reveal.
     const hints = edge.hints || [];
+    const commands = edge.commands || [];
     if (hints.length > 0) {
-        html += `<div class="mg-panel-section"><span class="mg-section-label">HINTS${_dbgE('attackMap.edges[n].hints[]')}</span><p class="mg-panel-hint-tip">Press <kbd>A</kbd> to sequentially reveal hints and exploit commands.</p>`;
+        const revealTip = commands.length > 0
+            ? 'Press <kbd>A</kbd> to sequentially reveal hints and exploit commands.'
+            : 'Press <kbd>A</kbd> to sequentially reveal hints.';
+        html += `<div class="mg-panel-section"><span class="mg-section-label">HINTS${_dbgE('attackMap.edges[n].hints[]')}</span><p class="mg-panel-hint-tip">${revealTip}</p>`;
         if (!state.revealedHints) state.revealedHints = {};
         if (!state.revealedHints[`edge-${edgeIdx}`]) state.revealedHints[`edge-${edgeIdx}`] = new Set();
         const revealedSet = state.revealedHints[`edge-${edgeIdx}`];
@@ -2802,10 +2893,11 @@ function renderGamePanelEdge(panelEl, state) {
             }
         });
         html += `</div>`;
+    } else if (commands.length > 0) {
+        html += `<div class="mg-panel-section"><p class="mg-panel-hint-tip">Press <kbd>A</kbd> to reveal exploitation commands.</p></div>`;
     }
 
     // Commands (hidden behind toggle)
-    const commands = edge.commands || [];
     if (commands.length > 0) {
         const isOpen = state.revealedCommands.has(edgeIdx);
         html += `<div class="mg-panel-section">`;
@@ -2815,7 +2907,10 @@ function renderGamePanelEdge(panelEl, state) {
         html += `<div class="mg-commands-content" style="display:${isOpen ? 'block' : 'none'};">`;
         for (const cmd of commands) {
             if (cmd.description) html += `<p class="mg-cmd-desc">${escapeHtmlGame(cmd.description)}</p>`;
-            if (cmd.command) html += `<pre class="mg-cmd-block"><code>${escapeHtmlGame(cmd.command)}</code></pre>`;
+            if (cmd.command) {
+                const display = getOnlineLabCommandDisplay(state, cmd.command);
+                html += `<pre class="mg-cmd-block"><code>${escapeHtmlGame(display.command)}</code></pre>`;
+            }
         }
         html += `</div></div>`;
     }
@@ -4949,6 +5044,7 @@ function parseAttackMapToGameNodes(attackMap) {
         'outcome':   { type: 'outcome',   label: 'Outcome',   cssClass: 'ov-type-outcome' },
     };
     const nodeById = new Map(attackMap.nodes.map(n => [n.id, n]));
+    const attackMapEdgeKeys = (...edges) => edges.flat().filter(Boolean).map(edge => `${edge.from}->${edge.to}`);
     const incomingCount = {};
     attackMap.nodes.forEach(n => { incomingCount[n.id] = 0; });
     attackMap.edges.forEach(e => { incomingCount[e.to] = (incomingCount[e.to] || 0) + 1; });
@@ -5078,6 +5174,7 @@ function parseAttackMapToGameNodes(attackMap) {
                             ),
                             implicit: false,
                             companionIndices,
+                            attackMapEdgeKeys: attackMapEdgeKeys(edge1, shortcutEdges2r, edge2, edge3),
                         });
 
                         i += 3;
@@ -5123,6 +5220,7 @@ function parseAttackMapToGameNodes(attackMap) {
                         ),
                         implicit: false,
                         companionIndices,
+                        attackMapEdgeKeys: attackMapEdgeKeys(edge1, shortcutEdges1r, edge2),
                     });
 
                     i += 2;
@@ -5146,6 +5244,7 @@ function parseAttackMapToGameNodes(attackMap) {
                 hints: outEdge.hints || [],
                 implicit: false,
                 companionIndices: [],
+                attackMapEdgeKeys: attackMapEdgeKeys(outEdge),
             });
         }
 
@@ -8551,6 +8650,7 @@ function buildLiveLabPanel(state) {
                 <button class="mg-terminal-close" title="Close">&times;</button>
             </div>
         </div>
+        <div class="mg-online-terminal-notice" hidden></div>
         <div class="mg-terminal-viewport" data-dd-privacy="hidden" id="${vpId}"></div>`;
 
     panel.querySelector('.mg-terminal-close').addEventListener('click', () => closePlayOnlineTerminal(state));
@@ -8600,6 +8700,7 @@ function renderLiveLab(state) {
     const panel = state._terminalPanelEl;
     if (!panel) return;
     const { createElement } = window.pfAccount;
+    renderOnlineLabTerminalNotice(state);
 
     clearInterval(live.countdownTimer);
     const dot = panel.querySelector('.mg-terminal-status-dot');
@@ -8678,6 +8779,9 @@ function renderLiveLab(state) {
     }
 
     syncLiveLabValues(state);
+    if (live.phase === 'ready' && state.selectedEdge !== null && !state.panelOverride) {
+        updateGamePanel(state);
+    }
 
     // Error messages write into the terminal as colored lines (handled in connectLiveTerminal),
     // but also surface in the status text for quick scanning.
@@ -8685,6 +8789,42 @@ function renderLiveLab(state) {
         statusText.textContent = live.errorMessage;
         live.errorMessage = null;
     }
+}
+
+function getOnlineImageRestriction(state) {
+    if (!state.online) return null;
+    return (state.lab?.labRestrictions || []).find(isOnlineLabImageRestriction) || null;
+}
+
+function renderOnlineLabTerminalNotice(state) {
+    const notice = state._terminalPanelEl?.querySelector('.mg-online-terminal-notice');
+    const restriction = getOnlineImageRestriction(state);
+    if (!notice || !restriction || state._onlineLabNoticeDismissed) {
+        if (notice) notice.hidden = true;
+        return;
+    }
+
+    const image = resolveOnlineLabImage(state, restriction);
+    const publicImages = [...new Set((restriction.substitutions || []).map(item => item.find).filter(Boolean))];
+    const publicImageList = publicImages.map(value => `<code>${escapeHtmlGame(value)}</code>`).join(', ');
+    const warning = publicImageList
+        ? `Public container images such as ${publicImageList} cannot be pulled in this hosted environment.`
+        : escapeHtmlGame(restriction.message || 'Public container images cannot be pulled in this hosted environment.');
+    const bootstrapNote = /\bapk\s+add\b/i.test(restriction.note || '')
+        ? ' AWS CLI pre-installed — skip <code>apk add</code>.'
+        : '';
+    notice.hidden = false;
+    notice.innerHTML = `
+        <button type="button" class="mg-online-terminal-notice-dismiss" aria-label="Dismiss online lab warning" title="Dismiss warning">&times;</button>
+        <strong>Important for this online lab:</strong>
+        <p>${warning} ${image?.uri
+            ? `Use this private ECR image as the container image: <code class="mg-online-image-uri">${escapeHtmlGame(image.uri)}</code>`
+            : 'Start the lab, then open <strong>Lab Values</strong> and use the <code>LAB_IMAGE</code> value as the container image.'}${bootstrapNote}</p>
+    `;
+    notice.querySelector('.mg-online-terminal-notice-dismiss')?.addEventListener('click', () => {
+        state._onlineLabNoticeDismissed = true;
+        notice.hidden = true;
+    });
 }
 
 // Populates the values drawer overlay (credentials, console URLs, etc.).
