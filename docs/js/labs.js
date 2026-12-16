@@ -44,9 +44,7 @@ const searchInput = document.getElementById('search');
 const categoryFilter = document.getElementById('category-filter');
 const pathTypeFilter = document.getElementById('path-type-filter');
 const targetFilter = document.getElementById('target-filter');
-const costFilter = document.getElementById('cost-filter');
 const hopsFilter = document.getElementById('hops-filter');
-const startFilter = document.getElementById('start-filter');
 const serviceFilter = document.getElementById('service-filter');
 const cloudFilter = document.getElementById('cloud-filter');
 const onlineFilter = document.getElementById('online-filter');
@@ -572,9 +570,7 @@ function setupEventListeners() {
     categoryFilter.addEventListener('change', applyFilters);
     pathTypeFilter.addEventListener('change', applyFilters);
     targetFilter.addEventListener('change', applyFilters);
-    costFilter.addEventListener('change', applyFilters);
     hopsFilter.addEventListener('change', applyFilters);
-    startFilter.addEventListener('change', applyFilters);
     serviceFilter.addEventListener('change', applyFilters);
     cloudFilter.addEventListener('change', applyFilters);
     onlineFilter.addEventListener('change', applyFilters);
@@ -668,9 +664,7 @@ const FILTER_PARAM_MAP = [
     { param: 'category', id: 'category-filter' },
     { param: 'type',     id: 'path-type-filter' },
     { param: 'target',   id: 'target-filter' },
-    { param: 'cost',     id: 'cost-filter' },
     { param: 'hops',     id: 'hops-filter' },
-    { param: 'start',    id: 'start-filter' },
     { param: 'service',  id: 'service-filter' },
     { param: 'online',   id: 'online-filter' },
 ];
@@ -983,9 +977,7 @@ function renderFilteredLabs() {
     const selectedCategory = categoryFilter.value;
     const selectedPathType = pathTypeFilter.value;
     const selectedTarget = targetFilter.value;
-    const selectedCost = costFilter.value;
     const selectedHops = hopsFilter.value;
-    const selectedStart = startFilter.value;
     const selectedService = serviceFilter.value;
     const selectedCloud = cloudFilter.value;
     const selectedOnline = onlineFilter.value;
@@ -1020,18 +1012,8 @@ function renderFilteredLabs() {
         // Target filter
         if (selectedTarget && lab.target !== selectedTarget) return false;
 
-        // Cost filter
-        if (selectedCost) {
-            const isFree = lab.costEstimate === 'free' || lab.costEstimate === '$0/mo';
-            if (selectedCost === 'free' && !isFree) return false;
-            if (selectedCost === 'paid' && isFree) return false;
-        }
-
         // Hops filter (exact match against dynamically populated counts)
         if (selectedHops !== '' && String(lab.principalHopCount) !== selectedHops) return false;
-
-        // Start access type filter
-        if (selectedStart && lab.startAccessType !== selectedStart) return false;
 
         // Service filter
         if (selectedService && !(lab.services || []).includes(selectedService)) return false;
@@ -1055,9 +1037,7 @@ function resetFilters() {
     categoryFilter.value = '';
     pathTypeFilter.value = '';
     targetFilter.value = '';
-    costFilter.value = '';
     hopsFilter.value = '';
-    startFilter.value = '';
     serviceFilter.value = '';
     cloudFilter.value = '';
     onlineFilter.value = '';
@@ -1078,7 +1058,7 @@ function updateStats() {
         const onlineLabs = completedLabSlugs ? allLabs.filter(lab => lab.supportsOnlineMode) : [];
         const completed = onlineLabs.filter(lab => completedLabSlugs.has(lab.slug)).length;
         progressSummary.hidden = onlineLabs.length === 0;
-        progressSummary.textContent = onlineLabs.length ? ` · ${completed} of ${onlineLabs.length} online labs completed` : '';
+        progressSummary.textContent = onlineLabs.length ? `${completed} of ${onlineLabs.length} online labs completed` : '';
     }
 }
 
