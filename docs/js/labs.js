@@ -10,6 +10,7 @@ const HIDDEN_CATEGORIES = ["CTF", "Attack Simulation", "Tool Testing"];
 
 let allLabs = [];
 let filteredLabs = [];
+let completedLabSlugs = null; // null until signed-in progress is available
 let pathsData = []; // For cross-linking to paths
 let labDetailCache = {}; // Cache for fetched per-scenario detail JSON
 let currentRoute = { view: 'list', slug: null };
@@ -50,6 +51,9 @@ const serviceFilter = document.getElementById('service-filter');
 const cloudFilter = document.getElementById('cloud-filter');
 const onlineFilter = document.getElementById('online-filter');
 const onlineToggle = document.getElementById('online-toggle');
+const progressControl = document.getElementById('lab-progress-control');
+const progressFilter = document.getElementById('lab-progress-filter');
+const progressSummary = document.getElementById('lab-progress-summary');
 const resetButton = document.getElementById('reset-filters');
 const totalLabsCountEl = document.getElementById('total-labs-count');
 const filteredLabsCountEl = document.getElementById('filtered-labs-count');
@@ -554,6 +558,12 @@ document.addEventListener('DOMContentLoaded', () => {
     viewCardsBtn.classList.toggle('active', currentView === 'cards');
     viewTableBtn.classList.toggle('active', currentView === 'table');
 
+    // pf-account loads /me on startup and refreshes it after a saved completion.
+    const account = window.pfAccount;
+    if (account) {
+        account.onChange(updateLabProgress);
+        updateLabProgress(account.current());
+    }
     loadLabs();
 });
 
@@ -568,6 +578,7 @@ function setupEventListeners() {
     serviceFilter.addEventListener('change', applyFilters);
     cloudFilter.addEventListener('change', applyFilters);
     onlineFilter.addEventListener('change', applyFilters);
+    progressFilter?.addEventListener('change', renderFilteredLabs);
     onlineToggle.addEventListener('click', () => {
         onlineFilter.value = onlineFilter.value === 'yes' ? '' : 'yes';
         syncOnlineToggle();
@@ -951,8 +962,23 @@ function showListView() {
     document.title = 'pathfinding.cloud - Labs';
 }
 
-// Filtering
+function updateLabProgress(me) {
+    completedLabSlugs = me?.kind === 'user' && Array.isArray(me.completedLabs)
+        ? new Set(me.completedLabs.map(lab => lab.labSlug))
+        : null;
+    if (!completedLabSlugs && progressFilter) progressFilter.value = '';
+    if (allLabs.length) renderFilteredLabs();
+    updateDetailCompletionBadge();
+}
+
+// Only public catalog filters are written to the URL. Progress is personal and
+// stays selected while browsing labs in this page.
 function applyFilters() {
+    renderFilteredLabs();
+    syncFiltersToURL();
+}
+
+function renderFilteredLabs() {
     const searchTerm = searchInput.value.toLowerCase().trim();
     const selectedCategory = categoryFilter.value;
     const selectedPathType = pathTypeFilter.value;
@@ -963,6 +989,7 @@ function applyFilters() {
     const selectedService = serviceFilter.value;
     const selectedCloud = cloudFilter.value;
     const selectedOnline = onlineFilter.value;
+    const selectedProgress = completedLabSlugs ? progressFilter?.value : '';
 
     filteredLabs = allLabs.filter(lab => {
         // Search filter
@@ -1012,12 +1039,15 @@ function applyFilters() {
         // Online play filter
         if (selectedOnline === 'yes' && !lab.supportsOnlineMode) return false;
 
+        if (selectedProgress === 'completed' && !completedLabSlugs.has(lab.slug)) return false;
+        // Self-hosted labs can't currently record a completion on the site.
+        if (selectedProgress === 'remaining' && (!lab.supportsOnlineMode || completedLabSlugs.has(lab.slug))) return false;
+
         return true;
     });
 
     updateStats();
     renderLabs();
-    syncFiltersToURL();
 }
 
 function resetFilters() {
@@ -1031,6 +1061,7 @@ function resetFilters() {
     serviceFilter.value = '';
     cloudFilter.value = '';
     onlineFilter.value = '';
+    if (progressFilter) progressFilter.value = '';
     filteredLabs = allLabs;
     resetPillValues();
     syncOnlineToggle();
@@ -1042,6 +1073,13 @@ function resetFilters() {
 function updateStats() {
     if (totalLabsCountEl) totalLabsCountEl.textContent = allLabs.length;
     if (filteredLabsCountEl) filteredLabsCountEl.textContent = filteredLabs.length;
+    if (progressControl) progressControl.hidden = !completedLabSlugs;
+    if (progressSummary) {
+        const onlineLabs = completedLabSlugs ? allLabs.filter(lab => lab.supportsOnlineMode) : [];
+        const completed = onlineLabs.filter(lab => completedLabSlugs.has(lab.slug)).length;
+        progressSummary.hidden = onlineLabs.length === 0;
+        progressSummary.textContent = onlineLabs.length ? ` · ${completed} of ${onlineLabs.length} online labs completed` : '';
+    }
 }
 
 // Helper: get common lab display values
@@ -1062,9 +1100,12 @@ function renderLabs() {
     if (!labsContainer) return;
 
     if (filteredLabs.length === 0) {
+        const emptyMessage = progressFilter?.value === 'completed' ? 'No completed labs match your filters'
+            : progressFilter?.value === 'remaining' ? 'No unfinished online labs match your filters'
+                : 'No lab scenarios match your filters';
         labsContainer.innerHTML = `
             <div class="no-results">
-                <p>No lab scenarios match your filters</p>
+                <p>${emptyMessage}</p>
                 <button onclick="resetFilters()">Reset Filters</button>
             </div>
         `;
@@ -1146,7 +1187,7 @@ function renderLabTable() {
         html += `
             <tr class="lab-row" data-slug="${lab.slug}">
                 <td class="lab-name-desc-cell">
-                    <span class="lab-name-text">${escapeHtml(lab.displayName || lab.name)}</span>${renderOnlineBadge(lab) ? ` ${renderOnlineBadge(lab)}` : ''}
+                    <span class="lab-name-text">${escapeHtml(lab.displayName || lab.name)}</span> ${renderCompletedBadge(lab)} ${renderOnlineBadge(lab)}
                     ${plabsId ? `<div class="lab-table-plabs-id" title="Scenario ID used by the plabs CLI"><span class="lab-table-plabs-id-label">plabs id</span><code class="lab-table-plabs-id-value">${escapeHtml(plabsId)}</code></div>` : ''}
                     <div class="lab-table-description">${escapeHtml(truncate(lab.description, 120))}</div>
                 </td>
@@ -1274,7 +1315,7 @@ function renderCardA(lab) {
         <div class="lab-card lab-card-a" data-slug="${lab.slug}">
             ${renderBannerA(lab)}
             <div class="lab-card-body">
-                <div class="lab-card-name">${escapeHtml(lab.displayName || lab.name)}</div>
+                <div class="lab-card-name">${escapeHtml(lab.displayName || lab.name)} ${renderCompletedBadge(lab)}</div>
                 ${plabsId || lab.supportsOnlineMode ? `<div class="lab-card-plabs-id-wrap">${plabsId ? `<span class="lab-kv-pill lab-card-plabs-id" title="Scenario ID used by the plabs CLI"><span class="lab-kv-pill-key">plabs id</span><span class="lab-kv-pill-value">${escapeHtml(plabsId)}</span></span>` : ''}${renderOnlineBadge(lab)}</div>` : ''}
                 <div class="lab-card-description">${escapeHtml(truncate(lab.description, 450))}</div>
                 <div class="lab-card-badges">
@@ -1293,6 +1334,17 @@ function renderOnlineBadge(lab) {
     return '<span class="lab-online-badge" title="Play this lab online for free, no AWS account needed">Play online &middot; Free</span>';
 }
 
+const completedBadgeLabel = '<span aria-hidden="true">✓</span> Completed';
+
+function renderCompletedBadge(lab) {
+    return completedLabSlugs?.has(lab.slug) ? `<span class="lab-completed-badge">${completedBadgeLabel}</span>` : '';
+}
+
+function updateDetailCompletionBadge() {
+    const badge = document.getElementById('lab-detail-completed');
+    if (badge) badge.hidden = !completedLabSlugs?.has(window._currentLabDetail?.slug);
+}
+
 // Card Style B: 1-column, foreground-only banner, name + full description + bottom pills
 function renderCardB(lab) {
     const { catConfig, pathTypeLabel, pathTypeClass, targetLabel, targetClass, costLabel, costClass } = getLabDisplayValues(lab);
@@ -1304,7 +1356,7 @@ function renderCardB(lab) {
         <div class="lab-card lab-card-b" data-slug="${lab.slug}">
             ${renderBannerB(lab)}
             <div class="lab-card-body">
-                <div class="lab-card-name">${escapeHtml(lab.displayName || lab.name)}</div>
+                <div class="lab-card-name">${escapeHtml(lab.displayName || lab.name)} ${renderCompletedBadge(lab)}</div>
                 ${plabsId || lab.supportsOnlineMode ? `<div class="lab-card-plabs-id-wrap">${plabsId ? `<span class="lab-kv-pill lab-card-plabs-id" title="Scenario ID used by the plabs CLI"><span class="lab-kv-pill-key">plabs id</span><span class="lab-kv-pill-value">${escapeHtml(plabsId)}</span></span>` : ''}${renderOnlineBadge(lab)}</div>` : ''}
                 <div class="lab-card-description lab-card-description-full">${escapeHtml(lab.description)}</div>
                 <div class="lab-card-badges">
@@ -1445,6 +1497,7 @@ function renderLabDetailContent(lab, container) {
                     <a href="/labs/" onclick="event.preventDefault(); navigateToList();">All Labs</a>
                     <span class="breadcrumb-separator">></span>
                     <span class="breadcrumb-current">${escapeHtml(lab.displayName || lab.name)}</span>
+                    <span id="lab-detail-completed" class="lab-completed-badge" hidden>${completedBadgeLabel}</span>
                 </span>
                 <span class="breadcrumb-actions">
                     ${shareDropdown}
@@ -1458,6 +1511,7 @@ function renderLabDetailContent(lab, container) {
 
     html += '</div>'; // close detail-scrollable-content (mode fills it after render)
     container.innerHTML = html;
+    updateDetailCompletionBadge();
 
     // Share dropdown toggle
     const shareWrapper = container.querySelector('.lab-share-wrapper');
