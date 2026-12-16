@@ -4649,6 +4649,7 @@ async function switchToLab(slug, state) {
 
         // Update the global lab reference so "Switch to Single Page Mode" loads this lab.
         window._currentLabDetail = fullLab;
+        if (typeof updateDetailCompletionBadge === 'function') updateDetailCompletionBadge();
 
         // Re-render the game container with the new lab — this wipes the old
         // canvas (and menu overlay) and sets up a fresh game after a short delay.
