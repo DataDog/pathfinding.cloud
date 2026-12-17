@@ -125,8 +125,10 @@ Allowed values:
 - `new-passrole` - Escalate via service + PassRole combination
 - `credential-access` - Access to hardcoded credentials, not through IAM
 - `existing-passrole` - Modify resources to gain elevated access
+- `new-actas` - GCP only: escalate via service + `iam.serviceAccounts.actAs` combination
+- `existing-actas` - GCP only: modify a resource that runs as a service account to gain elevated access
 
-The categories apply to every cloud. For GCP, use `new-actas`/`existing-actas` (not `new-passrole`/`existing-passrole`) for actAs paths — `iam.serviceAccounts.actAs` is GCP's analog of AWS `iam:PassRole` but it is a distinct mechanism with its own name:
+`self-escalation`, `principal-access` and `credential-access` apply to every cloud. For GCP, use `new-actas`/`existing-actas` (not `new-passrole`/`existing-passrole`) for actAs paths — `iam.serviceAccounts.actAs` is GCP's analog of AWS `iam:PassRole` but it is a distinct mechanism with its own name:
 - `iam.serviceAccounts.actAs` + creating a resource that runs as the service account (Cloud Functions, Cloud Run, Compute Engine, Cloud Build, Cloud Scheduler) → `new-actas`
 - Modifying an existing resource that already runs as a service account (e.g. `cloudfunctions.functions.update`, `run.services.update`) → `existing-actas`, even though GCP re-checks `actAs` on the update
 - Minting credentials for another service account (`iam.serviceAccounts.getAccessToken`, `signJwt`, `signBlob`, `iam.serviceAccountKeys.create`) → `principal-access`

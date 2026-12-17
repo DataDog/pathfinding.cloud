@@ -16,6 +16,9 @@ const categoryTooltips = {
     'principal-access': 'Gain access to a different principal',
     'new-passrole': 'Create a new resource. Pass a privileged role or service account to it. Gain access to that identity',
     'existing-passrole': 'Modify an existing resource with an attached role or service account, and gain access to that identity',
+    // GCP equivalents of the PassRole categories: iam.serviceAccounts.actAs plays the role of iam:PassRole
+    'new-actas': 'Create a new resource. Use iam.serviceAccounts.actAs to have it run as a privileged service account. Gain access to that identity',
+    'existing-actas': 'Modify an existing resource that runs as a service account, and gain access to that identity',
     'credential-access': 'Read permissions that may expose credentials'
 };
 
@@ -1244,7 +1247,7 @@ function formatDateAdded(isoDate) {
 
 function formatCategory(category) {
     return category.split('-').map(word =>
-        word.charAt(0).toUpperCase() + word.slice(1)
+        word === 'actas' ? 'ActAs' : word.charAt(0).toUpperCase() + word.slice(1)
     ).join(' ');
 }
 

@@ -7,7 +7,7 @@ permissions:
   required:
     - permission: iam.roles.update
       resourceType: project
-      resourceConstraints: Granted on a PROJECT custom role (`projects/{project}/roles/{role_id}`) that the attacker's principal is also bound to, letting it edit the role it holds. This is one of two alternative scopes for this technique -- use this entry when the editable custom role is project-scoped (adding `resourcemanager.projects.setIamPolicy` then yields project owner)
+      resourceConstraints: Granted on a PROJECT custom role (`projects/{project}/roles/{role_id}`) that the attacker's principal is also bound to, letting it edit the role it holds. Adding `resourcemanager.projects.setIamPolicy` to the role then yields project owner. The same technique against an organization custom role is `gcp-iam-004`
   additional:
     - permission: iam.roles.get
       resourceConstraints: "Required only by `gcloud iam roles update --add-permissions`, which reads the role's current `includedPermissions` before writing the appended list; not needed via the raw `roles.patch` REST API, which replaces `includedPermissions` wholesale"
@@ -17,11 +17,10 @@ permissions:
       resourceConstraints: Helpful for confirming the current project context and the lack of direct admin roles
     - permission: resourcemanager.projects.getIamPolicy
       resourceConstraints: "Required only by `gcloud projects add-iam-policy-binding`, which reads the project IAM policy before writing it back; not needed via the raw `setIamPolicy` REST API"
-description: "A principal bound to a custom role that also grants `iam.roles.update` on that role can edit the role's `includedPermissions` to add any permission -- most critically `resourcemanager.projects.setIamPolicy`. Because the principal is a member of the role, it instantly inherits the newly-added permission after IAM propagation. It then uses `resourcemanager.projects.setIamPolicy` to self-bind `roles/owner` on the project, achieving full project administrator access. Custom roles exist at two scopes and the technique works at either: a PROJECT custom role (`projects/{project}/roles/...`) escalates to project owner, while an ORGANIZATION custom role (`organizations/{org}/roles/...`) is the higher-impact variant -- editing the org role to add `resourcemanager.organizations.setIamPolicy` lets the principal self-bind `roles/organizationAdmin` and reach organization-wide administrator. The key vulnerability is the self-reference: the principal holds the role and can update the role, turning a least-privilege custom role into an open-ended permission vending machine."
+description: "A principal bound to a custom role that also grants `iam.roles.update` on that role can edit the role's `includedPermissions` to add any permission -- most critically `resourcemanager.projects.setIamPolicy`. Because the principal is a member of the role, it instantly inherits the newly-added permission after IAM propagation. It then uses `resourcemanager.projects.setIamPolicy` to self-bind `roles/owner` on the project, achieving full project administrator access. This path covers PROJECT custom roles (`projects/{project}/roles/...`); the same technique against an ORGANIZATION custom role, which reaches organization-wide administrator, is `gcp-iam-004`. The key vulnerability is the self-reference: the principal holds the role and can update the role, turning a least-privilege custom role into an open-ended permission vending machine."
 prerequisites:
-  - A custom role must exist that includes `iam.roles.update` on itself, scoped at EITHER the project (`projects/{project}/roles/...`) or the organization (`organizations/{org}/roles/...`) level
+  - A custom role must exist that includes `iam.roles.update` on itself, defined at the project level (`projects/{project}/roles/...`)
   - The attacker's principal must be a member of (bound to) that same custom role
-  - For the organization-scoped variant, reaching organization administrator additionally requires the org custom role (once edited) to grant `resourcemanager.organizations.setIamPolicy`, and the principal must be able to self-bind an org-level admin role such as `roles/organizationAdmin`
 exploitationSteps:
   gcloud:
     - step: 1
@@ -39,7 +38,7 @@ exploitationSteps:
         gcloud iam roles update CUSTOM_ROLE_ID \
           --project=PROJECT_ID \
           --add-permissions=resourcemanager.projects.setIamPolicy
-      description: "Add `resourcemanager.projects.setIamPolicy` to the custom role. Because the attacker is a member of this role, they instantly inherit the newly-added permission after IAM propagation (~15 seconds). `gcloud iam roles update --add-permissions` reads the role first (`iam.roles.get`), so it requires that additional permission. For the organization-scoped variant, swap `--project=PROJECT_ID` for `--organization=ORG_ID` (targeting `organizations/{org_id}/roles/{role_id}`) and add `resourcemanager.organizations.setIamPolicy` instead, then self-bind `roles/organizationAdmin` at the org in the next step for organization-wide administrator."
+      description: "Add `resourcemanager.projects.setIamPolicy` to the custom role. Because the attacker is a member of this role, they instantly inherit the newly-added permission after IAM propagation (~15 seconds). `gcloud iam roles update --add-permissions` reads the role first (`iam.roles.get`), so it requires that additional permission."
     - step: 4
       command: |
         gcloud projects add-iam-policy-binding PROJECT_ID \
@@ -118,7 +117,7 @@ limitations: |
 
   After self-binding `roles/owner`, the attacker has full project administrator access. `roles/owner` includes `secretmanager.versions.access`, so unlike `roles/editor`, no additional `secretAccessor` grant is needed to read Secret Manager payloads.
 
-  Scope determines blast radius. When the editable custom role is project-scoped, the ceiling is project owner. When it is organization-scoped, the same technique reaches organization administrator (`roles/organizationAdmin`), which cascades to every folder and project under the org -- a materially higher-impact outcome. Only one scope is exercised per attack, whichever level the principal's custom-role binding is at.
+  Because the editable custom role is project-scoped, the ceiling is project owner. When the custom role is defined at the organization instead, the same technique reaches organization administrator; that variant is documented separately as `gcp-iam-004`.
 discoveryAttribution:
   firstDocumented:
     author: Spencer Gietzen
@@ -159,13 +158,13 @@ attackVisualization:
       label: Editable Custom Role
       type: resource
       description: |
-        A custom role that the attacker's principal is bound to, scoped at EITHER the project (`projects/{project}/roles/...`) or the organization (`organizations/{org}/roles/...`) level. The role initially grants only `iam.roles.update` (scoped to itself), but because the SA can edit its `includedPermissions`, the role becomes a permission vending machine. The attacker adds `resourcemanager.projects.setIamPolicy` (project-scoped role) or `resourcemanager.organizations.setIamPolicy` (org-scoped role) to the role, and the SA instantly inherits it after IAM propagation (~15 seconds).
+        A project custom role (`projects/{project}/roles/...`) that the attacker's principal is bound to. The role initially grants only `iam.roles.update` (scoped to itself), but because the SA can edit its `includedPermissions`, the role becomes a permission vending machine. The attacker adds `resourcemanager.projects.setIamPolicy` to the role, and the SA instantly inherits it after IAM propagation (~15 seconds).
 
     - id: admin
       label: Project Administrator
       type: outcome
       description: |
-        The project-scoped variant. The starting service account manufactured `resourcemanager.projects.setIamPolicy` by editing its own project custom role, then used it to self-bind `roles/owner` on the project -- full project administrator access, including `secretmanager.versions.access` (unlike `roles/editor`). The entire escalation is performed by a single principal with no lateral movement.
+        The starting service account manufactured `resourcemanager.projects.setIamPolicy` by editing its own project custom role, then used it to self-bind `roles/owner` on the project -- full project administrator access, including `secretmanager.versions.access` (unlike `roles/editor`). The entire escalation is performed by a single principal with no lateral movement.
 
   edges:
     - from: start
@@ -187,15 +186,13 @@ attackVisualization:
       to: start
       label: Inherits new permissions
       description: |
-        Because the starting service account is a member of the custom role, it instantly inherits the manufactured setIamPolicy permission -- `resourcemanager.projects.setIamPolicy` for a project-scoped role or `resourcemanager.organizations.setIamPolicy` for an org-scoped role -- after IAM propagation (~15 seconds). No additional API call is needed; the permission is granted automatically through the existing role binding. The SA now holds a permission it was never explicitly granted; it manufactured it by editing its own role.
+        Because the starting service account is a member of the custom role, it instantly inherits the manufactured `resourcemanager.projects.setIamPolicy` permission after IAM propagation (~15 seconds). No additional API call is needed; the permission is granted automatically through the existing role binding. The SA now holds a permission it was never explicitly granted; it manufactured it by editing its own role.
 
     - from: start
       to: admin
       label: resourcemanager.projects.setIamPolicy
-      branch: A
-      condition: project_scoped_role
       description: |
-        Project-scoped variant. The starting service account uses the newly-inherited `resourcemanager.projects.setIamPolicy` permission to self-bind `roles/owner` on the project -- a single API call that adds the SA to the project IAM policy with the `roles/owner` role.
+        The starting service account uses the newly-inherited `resourcemanager.projects.setIamPolicy` permission to self-bind `roles/owner` on the project -- a single API call that adds the SA to the project IAM policy with the `roles/owner` role.
 
         Command:
         ```bash

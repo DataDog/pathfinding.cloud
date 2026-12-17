@@ -238,7 +238,7 @@ For complete field specifications, see [SCHEMA.md](SCHEMA.md).
 |-------|------|-------------------|---------|
 | `id` | string | Unique identifier (e.g., `iam-001`) | [SCHEMA.md](SCHEMA.md#id-string) |
 | `name` | string | IAM permission syntax (e.g., `iam:PassRole + ec2:RunInstances`) | [SCHEMA.md](SCHEMA.md#name-string) |
-| `category` | enum | Type of escalation (`self-escalation`, `principal-access`, `new-passrole`, `credential-access`, `existing-passrole`) | [SCHEMA.md](SCHEMA.md#category-enum) |
+| `category` | enum | Type of escalation (`self-escalation`, `principal-access`, `new-passrole`, `credential-access`, `existing-passrole`; GCP uses `new-actas`/`existing-actas` instead of the passrole pair) | [SCHEMA.md](SCHEMA.md#category-enum) |
 | `services` | array | AWS services involved (e.g., `[iam, ec2]`) | [SCHEMA.md](SCHEMA.md#services-array-of-strings) |
 | `permissions` | object | Required and additional permissions | [SCHEMA.md](SCHEMA.md#permissions-object) |
 | `description` | string | How the privilege escalation works | [SCHEMA.md](SCHEMA.md#description-string) |
@@ -284,7 +284,7 @@ While not enforced by validation, this order improves readability:
 
 Common issues:
 - **ID format**: Must be `service-###` with exactly 3 digits
-- **Category**: Must be one of: `self-escalation`, `principal-access`, `new-passrole`, `credential-access`, `existing-passrole`
+- **Category**: Must be one of: `self-escalation`, `principal-access`, `new-passrole`, `credential-access`, `existing-passrole`, `new-actas`, `existing-actas` (the actas pair is for GCP)
 - **Step numbering**: Must start at 1 and be sequential
 - **Required fields**: All fields in `REQUIRED_FIELDS` dict must be present
 
