@@ -15,7 +15,7 @@ let pathsData = []; // For cross-linking to paths
 let labDetailCache = {}; // Cache for fetched per-scenario detail JSON
 let currentRoute = { view: 'list', slug: null };
 let sortColumn = 'name';
-let sortDirection = 'asc';
+let sortDirection = 'desc';
 let currentView = 'table';
 
 // Card style from URL param (A, B) -- default A
