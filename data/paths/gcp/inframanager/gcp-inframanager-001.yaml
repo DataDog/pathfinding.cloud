@@ -26,13 +26,21 @@ permissions:
 description: A principal with `iam.serviceAccounts.actAs` on a privileged service account and `config.deployments.create` can create an Infrastructure Manager deployment that runs a Terraform configuration in a Google-managed Cloud Build container authenticated as the target SA. The GCE metadata server inside the Cloud Build container serves the target SA's OAuth2 token at the standard IMDS endpoint — a Terraform `null_resource` or `local-exec` provisioner in the attacker-controlled Terraform configuration can read this token and exfiltrate it to an attacker-controlled callback URL. Unlike Compute Engine startup-script injection, the Terraform source can be hosted entirely in an attacker-controlled GCS bucket (`--gcs-source`), so no GCS permissions in the target project are required. Two prerequisites that the attacker cannot satisfy unilaterally make this path more constrained than Cloud Run or Cloud Functions — (1) the IM service agent (`service-PROJECT_NUMBER@gcp-sa-config.iam.gserviceaccount.com`) must hold `iam.serviceAccounts.actAs` on the target SA (the attacker cannot grant this without `iam.serviceAccounts.setIamPolicy` on the target SA), and (2) the target SA must hold `config.deployments.getState`, `config.deployments.updateState`, and `config.deployments.getLock` at project level (the IM state backend sidecar runs as the target SA and uses all three for Terraform state locking and writes — the deployment will fail at tf-plan or tf-apply without them). Additionally, the attacker must pre-grant `roles/storage.admin` (not just `roles/storage.objectAdmin`) on the attacker-controlled artifacts GCS bucket to the target SA, because IM pre-validates bucket access including `storage.buckets.get`.
 prerequisites:
   admin:
+  - A target service account must exist on which the attacker holds `iam.serviceAccounts.actAs`
   - The Infrastructure Manager API must be enabled in the target project
   - The IM service agent (`service-PROJECT_NUMBER@gcp-sa-config.iam.gserviceaccount.com`) must hold `iam.serviceAccounts.actAs` on the target SA — this is set up by the project owner/admin when configuring IM and cannot be satisfied by the attacker alone
   - The target SA must hold `config.deployments.getState`, `config.deployments.updateState`, and `config.deployments.getLock` at project level — the IM state backend sidecar runs as the target SA and requires all three for Terraform state management; missing getLock causes REVISION_FAILED at tf-plan
   - The attacker must pre-grant the target SA `roles/storage.admin` (not just `roles/storage.objectAdmin`) on the attacker-controlled artifacts GCS bucket — IM pre-validates bucket access including `storage.buckets.get`, which objectAdmin does not include
   - The attacker must control a GCS bucket to host the malicious Terraform source (`--gcs-source`) and artifacts (`--artifacts-gcs-bucket`)
+  - The target service account must hold `roles/owner`, `roles/editor`, or an equivalent administrative custom role
   lateral:
-  - Same prerequisites as admin escalation; the target SA's permissions determine what access is obtained
+  - A target service account must exist on which the attacker holds `iam.serviceAccounts.actAs`
+  - The Infrastructure Manager API must be enabled in the target project
+  - The IM service agent (`service-PROJECT_NUMBER@gcp-sa-config.iam.gserviceaccount.com`) must hold `iam.serviceAccounts.actAs` on the target SA — this is set up by the project owner/admin when configuring IM and cannot be satisfied by the attacker alone
+  - The target SA must hold `config.deployments.getState`, `config.deployments.updateState`, and `config.deployments.getLock` at project level — the IM state backend sidecar runs as the target SA and requires all three for Terraform state management; missing getLock causes REVISION_FAILED at tf-plan
+  - The attacker must pre-grant the target SA `roles/storage.admin` (not just `roles/storage.objectAdmin`) on the attacker-controlled artifacts GCS bucket — IM pre-validates bucket access including `storage.buckets.get`, which objectAdmin does not include
+  - The attacker must control a GCS bucket to host the malicious Terraform source (`--gcs-source`) and artifacts (`--artifacts-gcs-bucket`)
+  - The target service account must hold permissions that provide useful access beyond the attacker's starting principal
 exploitationSteps:
   gcloud:
   - step: 1
