@@ -6,7 +6,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 
 - **AGENTS.md** (this file): Workflow guidance, commands, development tasks, and quick references
 - **SCHEMA.md**: Authoritative field definitions, validation rules, and format specifications
-- **.Codex/AGENTS.md**: Anti-patterns, style guide, and contribution-specific guidance
+- **.claude/CLAUDE.md**: Anti-patterns, style guide, and contribution-specific guidance
 
 **Rule of thumb**: Check SCHEMA.md for "what does field X mean?", check this file for "how do I do task Y?"
 
@@ -322,7 +322,7 @@ The website loads data from `docs/paths.json`, which is generated from YAML file
 ## Key Files
 
 - **[SCHEMA.md](SCHEMA.md)**: Complete field documentation and examples (authoritative reference)
-- **[.Codex/AGENTS.md](.Codex/AGENTS.md)**: Anti-patterns, style guide, and contribution-specific guidance
+- **[.claude/CLAUDE.md](.claude/CLAUDE.md)**: Anti-patterns, style guide, and contribution-specific guidance
 - **[CONTRIBUTING.md](CONTRIBUTING.md)**: Contribution guidelines with examples
 - **[README.md](README.md)**: Project overview and setup instructions
 - **scripts/validate-schema.py**: Validation logic (comprehensive checks)
